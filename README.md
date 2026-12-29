@@ -45,6 +45,12 @@ To update a database:
 
 To prove two databases have the same tables, rules and access, run `db/tests/fingerprint.sql` on both and compare.
 
+## Put it online
+
+Cloudflare builds every push to `main`: root directory `server`, deploy command `npm run deploy`.
+That command also hands `LOGIN_SECRET`, `MAIL_USER` and `MAIL_PASSWORD` to the site if they are saved as build secrets.
+`/api/health` lists the names of any that are missing.
+
 ## Make the first owner
 
 The person logs in once with their email. Then run this in Neon's SQL editor:

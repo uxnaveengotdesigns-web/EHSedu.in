@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
+    "deploy": "node deploy.mjs",
     "check": "tsc --noEmit",
     "test": "node --test test/"
   },
