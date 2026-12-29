@@ -1,0 +1,3 @@
+# Copy to .dev.vars for local work. Never use these values online.
+LOGIN_SECRET=any-long-random-text
+SHOW_CODES=yes

@@ -2,43 +2,55 @@
 
 Sells and runs live EHS courses: a ₹19 webinar, then a ₹499 course in batches of 50.
 
+Neon holds the database. Cloudflare Workers runs the server.
+
 ## What works now
 
-The database foundation: seats, checkout holds, waiting list, attendance, letters, refunds and access rules.
-There are no screens, no real payments and no live database yet.
+- **Database:** seats, checkout holds, waiting list, attendance, letters, refunds and access rules.
+- **Server:** email-code login, three roles, open batches, waiting list and staff actions.
+
+There are no screens, emails or payments yet, and nothing is online.
 
 | Folder | What is inside |
 | --- | --- |
-| `supabase/migrations` | Tables, then the rulebook as functions, then who can access what |
-| `tests` | Walks through every rule on a throwaway database |
-| `.github/workflows` | Runs those tests on every change |
+| `db/migrations` | Tables, then the rulebook as functions, then who can access what |
+| `db/tests` | Walks through every rule on a throwaway database |
+| `server/src` | The server. `actions.ts` lists everything a browser may ask for |
+| `server/test` | Talks to the running server like a browser would |
 
 ## Rules to keep
 
-- Seats, money, refunds and letters change only through the functions, never by editing records.
-- `start_checkout`, `confirm_payment`, `fail_payment`, `join_waitlist` and `refund_processed` run only on the server.
+- Seats, money, refunds and letters change only through the database functions.
+- The server connects as the database owner, then drops to `visitor` or `member` for each request. Use the `server` role only for work no browser should do.
 - `confirm_payment` must be called only after Razorpay's signature is checked.
+- `SHOW_CODES` is for local testing. Online, it would let anyone log in as anyone.
 - Amounts are in paise and times are in UTC.
-- Never commit keys or passwords. They go in Supabase's function secrets.
-- A migration that has been applied is never edited. Add a new one.
+- Never commit keys, passwords or the Neon connection string.
+- After a migration has run on Neon, never edit it. Add a new one.
+- Scheduled work runs hourly. Running it every few minutes would keep Neon awake and use up its free hours.
 
-## Run the tests
+## Run it
 
 With Postgres 16 or newer running, and `PGHOST` and `PGUSER` set:
 
-    bash tests/run.sh
+    bash db/tests/run.sh
+    cd server && npm ci && bash test/run.sh
+
+To update a database:
+
+    DATABASE_URL=... bash db/migrate.sh
 
 ## Make the first owner
 
-The person logs in once with their email. Then run this in the Supabase SQL editor:
+The person logs in once with their email. Then run this in Neon's SQL editor:
 
     update public.profiles set role = 'owner' where email = 'person@example.com';
 
 ## Build order
 
 - [x] A. Code home
-- [ ] B. Database: written and tested, not yet on Supabase
-- [ ] C. Login and roles
+- [ ] B. Database: tested, not yet on Neon
+- [ ] C. Login and roles: server tested, screens and emails to come
 - [ ] D. Admin
 - [ ] E. Checkout and payments
 - [ ] F. Classes, letters and refunds

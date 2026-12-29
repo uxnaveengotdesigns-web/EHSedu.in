@@ -4,11 +4,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 DB=ehs_test_$$
-trap 'dropdb --if-exists --force "$DB"' EXIT
-createdb "$DB"
+ADMIN=${PGUSER:-postgres} ADMIN_PW=${PGPASSWORD:-}
+# Like Neon: the owner can create roles but is not a superuser.
+psql -X -q -d postgres -c "do \$\$ begin if not exists (select 1 from pg_roles where rolname = 'ehs_owner') then create role ehs_owner login createrole bypassrls password 'test'; end if; end \$\$"
+createdb -O ehs_owner "$DB"
+export PGUSER=ehs_owner PGPASSWORD=test
+trap 'PGUSER=$ADMIN PGPASSWORD=$ADMIN_PW dropdb --if-exists --force "$DB"' EXIT
 q() { psql -X -q -v ON_ERROR_STOP=1 -d "$DB" "$@"; }
-q -f tests/supabase_stub.sql
-for f in supabase/migrations/*.sql; do q -1 -f "$f"; done
+PGDATABASE=$DB bash migrate.sh
+[ "$(PGDATABASE=$DB bash migrate.sh)" = "database is up to date" ] || { echo "FAILED: migrations ran twice"; exit 1; }
 q -At -f tests/flows.sql 2>&1 | sed -E 's/^psql:[^ ]+ NOTICE:  //' | grep -v '^$'
 
 echo '--- rush: 120 people, 50 seats, all at once'

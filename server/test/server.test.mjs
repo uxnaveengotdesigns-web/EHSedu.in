@@ -1,0 +1,72 @@
+// Talks to the running server like a browser would. Needs BASE and DATABASE_URL (see run.sh).
+import assert from "node:assert/strict";
+import { test, before, after } from "node:test";
+import pg from "pg";
+
+const { BASE, DATABASE_URL } = process.env;
+const db = new pg.Client({ connectionString: DATABASE_URL });
+before(() => db.connect());
+after(() => db.end());
+
+const post = (path, body, cookie, headers = {}) =>
+  fetch(BASE + path, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json", ...(cookie && { cookie }), ...headers } });
+async function login(email) {
+  const { code } = await (await post("/api/login/start", { email })).json();
+  const done = await post("/api/login/finish", { email, code });
+  assert.equal(done.status, 200);
+  const cookie = done.headers.get("set-cookie");
+  assert.match(cookie, /HttpOnly; Secure; SameSite=Lax/);
+  return cookie.split(";")[0];
+}
+const act = async (name, body, cookie) => { const r = await post(`/api/do/${name}`, body, cookie); return [r.status, await r.json()]; };
+
+let owner, coordinator, learner, batch, course;
+test("three people log in with an email code", async () => {
+  await db.query("insert into profiles (email, role) values ('owner@s.test','owner'), ('coord@s.test','coordinator')");
+  [owner, coordinator, learner] = [await login("owner@s.test"), await login("Coord@s.test"), await login("new@s.test")];
+  const me = await (await fetch(BASE + "/api/me", { headers: { cookie: learner } })).json();
+  assert.equal(me.profile.role, "learner");
+  assert.equal(me.profile.email, "new@s.test");
+});
+test("a wrong code, no login and a made-up cookie are refused", async () => {
+  await post("/api/login/start", { email: "x@s.test" });
+  assert.equal((await post("/api/login/finish", { email: "x@s.test", code: "abc" })).status, 401);
+  assert.equal((await fetch(BASE + "/api/me")).status, 401);
+  assert.equal((await fetch(BASE + "/api/me", { headers: { cookie: "__Host-ehs=made-up" } })).status, 401);
+});
+test("only the owner sets prices, only staff open batches", async () => {
+  course = (await db.query("insert into courses (kind, title, published) values ('course','EHS',true) returning id")).rows[0].id;
+  batch = (await db.query("insert into batches (course_id, name, enrol_closes_at) values ($1,'S1', now() + interval '9 days') returning id", [course])).rows[0].id;
+  await db.query("insert into sessions (batch_id, number, starts_at, ends_at) values ($1, 1, now() + interval '10 days', now() + interval '10 days 3 hours')", [batch]);
+  assert.deepEqual(await act("set_course_price", { course, paise: 49900 }, coordinator), [403, { error: "not_allowed" }]);
+  assert.equal((await act("set_course_price", { course, paise: 49900 }, owner))[0], 200);
+  assert.equal((await act("open_batch", { batch }, learner))[0], 403);
+  assert.deepEqual(await act("open_batch", { batch }, coordinator), [200, { result: 0 }]);
+});
+test("visitors see the batch with 50 seats and no private details", async () => {
+  const [b] = await (await fetch(BASE + "/api/batches")).json();
+  assert.equal(b.seats_left, 50);
+  assert.equal(b.price_paise, 49900);
+  assert.ok(!("meeting_ref" in b));
+});
+test("the waiting list is closed while seats are free", async () => {
+  const r = await post("/api/waitlist", { course, email: "w@s.test", name: "W", phone: "9" });
+  assert.deepEqual([r.status, await r.json()], [400, { error: "seats_available" }]);
+});
+test("server-only work cannot be asked for", async () => {
+  for (const name of ["confirm_payment", "finish_login", "start_checkout", "constructor", "scheduled_jobs"])
+    assert.equal((await act(name, {}, owner))[0], 404);
+});
+test("other websites and broken input are refused", async () => {
+  assert.equal((await post("/api/logout", {}, owner, { origin: "https://evil.test" })).status, 403);
+  assert.equal((await fetch(BASE + "/api/logout", { method: "POST", body: "{}", headers: { "content-type": "text/plain", cookie: owner } })).status, 415);
+  assert.deepEqual(await act("open_batch", { batch: "'; drop table seats; --" }, owner), [400, { error: "check_your_input" }]);
+});
+test("logging out really ends the session", async () => {
+  assert.equal((await post("/api/logout", {}, learner)).status, 200);
+  assert.equal((await fetch(BASE + "/api/me", { headers: { cookie: learner } })).status, 401);
+});
+test("a sixth code in an hour is refused", async () => {
+  for (let i = 0; i < 5; i++) assert.equal((await post("/api/login/start", { email: "many@s.test" })).status, 200);
+  assert.equal((await post("/api/login/start", { email: "many@s.test" })).status, 429);
+});

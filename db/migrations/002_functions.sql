@@ -4,10 +4,10 @@ create function private.setting(p_key text) returns integer language sql stable 
 $$ select value from public.settings where key = p_key $$;
 
 create function private.me() returns uuid language sql stable security definer set search_path = '' as
-$$ select id from public.profiles where user_id = (select auth.uid()) $$;
+$$ select nullif(current_setting('app.profile_id', true), '')::uuid $$;
 
 create function private.my_role() returns text language sql stable security definer set search_path = '' as
-$$ select role from public.profiles where user_id = (select auth.uid()) $$;
+$$ select role from public.profiles where id = private.me() $$;
 
 create function private.is_staff() returns boolean language sql stable security definer set search_path = '' as
 $$ select coalesce(private.my_role() in ('coordinator', 'owner'), false) $$;
@@ -61,17 +61,47 @@ begin
 end $$;
 create trigger set_seat_limit before insert on public.batches for each row execute function private.set_seat_limit();
 
--- Link a login to a person only once the email is proven.
-create function private.link_login() returns trigger language plpgsql security definer set search_path = '' as $$
+-- Server only. The code itself is emailed by the server and never stored.
+create function public.start_login(p_email text, p_code_hash text) returns boolean
+language plpgsql security definer set search_path = '' as $$
+declare v_email text := lower(btrim(p_email)); v_sent integer;
 begin
-  if new.email is not null and new.email_confirmed_at is not null then
-    insert into public.profiles (email, user_id) values (lower(btrim(new.email)), new.id)
-    on conflict (email) do update set user_id = excluded.user_id where public.profiles.user_id is null;
-  end if;
-  return new;
+  if v_email not like '%_@_%' or length(v_email) > 254 then raise exception 'bad_email'; end if;
+  insert into private.login_codes as c (email, code_hash, expires_at)
+  values (v_email, p_code_hash, now() + interval '10 minutes')
+  on conflict (email) do update set
+    code_hash = excluded.code_hash, expires_at = excluded.expires_at, wrong_tries = 0,
+    sent_in_window = case when c.window_started_at < now() - interval '1 hour' then 1 else c.sent_in_window + 1 end,
+    window_started_at = case when c.window_started_at < now() - interval '1 hour' then now() else c.window_started_at end
+    where c.sent_in_window < 5 or c.window_started_at < now() - interval '1 hour'
+  returning sent_in_window into v_sent;
+  return v_sent is not null;   -- false: five codes already sent this hour
 end $$;
-create trigger link_login after insert or update of email_confirmed_at on auth.users
-  for each row execute function private.link_login();
+
+-- Server only. Returns nothing for a wrong, old or over-tried code. Staff stay logged in for 12 hours, learners for 30 days.
+create function public.finish_login(p_email text, p_code_hash text, p_token_hash text) returns uuid
+language plpgsql security definer set search_path = '' as $$
+declare v_email text := lower(btrim(p_email)); c private.login_codes; v_id uuid; v_role text;
+begin
+  select * into c from private.login_codes where email = v_email for update;
+  if c.email is null or c.expires_at <= now() or c.wrong_tries >= 5 then return null; end if;
+  if c.code_hash <> p_code_hash then
+    update private.login_codes set wrong_tries = wrong_tries + 1 where email = v_email;
+    return null;
+  end if;
+  update private.login_codes set expires_at = now() where email = v_email;   -- works once
+  insert into public.profiles (email) values (v_email) on conflict (email) do update set email = excluded.email
+    returning id, role into v_id, v_role;
+  insert into private.login_sessions (token_hash, profile_id, expires_at)
+  values (p_token_hash, v_id, now() + case when v_role = 'learner' then interval '30 days' else interval '12 hours' end);
+  return v_id;
+end $$;
+
+create function public.who_is(p_token_hash text) returns uuid language sql stable security definer set search_path = '' as
+$$ select profile_id from private.login_sessions where token_hash = p_token_hash and expires_at > now() $$;
+
+create function public.end_login(p_token_hash text) returns void language sql security definer set search_path = '' as
+$$ delete from private.login_sessions where token_hash = p_token_hash $$;
 
 create function private.log_change() returns trigger language plpgsql security definer set search_path = '' as $$
 begin
@@ -269,7 +299,7 @@ create function public.record_attendance(p_seat uuid, p_session uuid, p_minutes 
 returns boolean language plpgsql security definer set search_path = '' as $$
 declare v_by uuid; v_counted boolean;
 begin
-  if (select auth.uid()) is not null then
+  if private.me() is not null then
     v_by := private.need_staff();
     if coalesce(btrim(p_reason), '') = '' then raise exception 'reason_needed'; end if;
   end if;
@@ -372,10 +402,12 @@ language sql security definer set search_path = '' as $$
   where id = private.me()
 $$;
 
--- Run once a day by the scheduler.
-create function public.daily_jobs() returns void language plpgsql security definer set search_path = '' as $$
+-- Run every hour by the scheduler. Safe to repeat: each message is queued once.
+create function public.scheduled_jobs() returns void language plpgsql security definer set search_path = '' as $$
 declare r record;
 begin
+  delete from private.login_sessions where expires_at <= now();
+  delete from private.login_codes where window_started_at < now() - interval '1 day';
   for r in select b.id from public.batches b join public.courses c on c.id = b.course_id
     where c.kind = 'course' and b.status in ('open', 'closed') and now() - interval '1 day' >=
       (select max(ends_at) from public.sessions s where s.batch_id = b.id and s.status = 'scheduled') loop

@@ -17,7 +17,6 @@ insert into public.settings (key, value, note) values
 
 create table public.profiles (
   id uuid primary key default gen_random_uuid(),
-  user_id uuid unique references auth.users (id) on delete set null,
   email text not null unique check (email = lower(btrim(email)) and email like '%_@_%'),
   full_name text not null default '',
   phone text,
@@ -253,3 +252,20 @@ create table public.activity_log (
 
 create table private.counters (name text primary key, value integer not null);
 insert into private.counters values ('receipt', 0), ('letter', 0);
+
+-- Login. Only hashes are kept, so a copy of the database cannot be used to log in.
+create table private.login_codes (
+  email text primary key,
+  code_hash text not null,
+  expires_at timestamptz not null,
+  wrong_tries integer not null default 0,
+  sent_in_window integer not null default 1,
+  window_started_at timestamptz not null default now()
+);
+create table private.login_sessions (
+  token_hash text primary key,
+  profile_id uuid not null references public.profiles (id) on delete cascade,
+  expires_at timestamptz not null,
+  created_at timestamptz not null default now()
+);
+create index on private.login_sessions (profile_id);
