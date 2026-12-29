@@ -1,0 +1,18 @@
+/* Plain on purpose. The real design comes in step 9. */
+* { box-sizing: border-box }
+body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: #111; background: #fff }
+main, header { max-width: 960px; margin: 0 auto; padding: 16px }
+header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; border-bottom: 1px solid #ccc }
+header strong { margin-right: auto }
+h1 { font-size: 24px } h2 { font-size: 20px; margin: 32px 0 8px } h3 { font-size: 17px; margin: 0 }
+button, input, select { font: inherit; min-height: 44px; padding: 8px 12px; border: 1px solid #767676; border-radius: 6px; background: #fff; color: #111; max-width: 100% }
+button { cursor: pointer } button.main { background: #067a12; border-color: #067a12; color: #fff } button:disabled { opacity: .55; cursor: default }
+label { display: block; margin: 12px 0 } label input, label select { display: block; width: 100%; margin-top: 4px }
+label.tick { display: flex; gap: 8px; align-items: center } label.tick input { width: 20px; min-height: 20px; margin: 0 }
+.card { border: 1px solid #ccc; border-radius: 8px; padding: 16px; margin: 12px 0 }
+.line { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center } .line h3 { margin-right: auto }
+.tag { border: 1px solid #767676; border-radius: 12px; padding: 0 10px; font-size: 14px } .tag.open { background: #067a12; border-color: #067a12; color: #fff }
+.quiet { color: #555 } ul.classes { list-style: none; margin: 12px 0; padding: 0 } ul.classes li { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; border-top: 1px solid #ddd; padding: 8px 0 } ul.classes span:first-child { margin-right: auto }
+[role=alert] { color: #a30000; font-weight: 600; min-height: 24px; margin: 8px 0 } #said { color: #067a12; font-weight: 600; min-height: 24px }
+dialog { width: min(520px, calc(100vw - 24px)); border: 1px solid #767676; border-radius: 8px; padding: 20px } dialog::backdrop { background: #0008 } dialog h2 { margin-top: 0 }
+fieldset { border: 1px solid #ccc; border-radius: 6px; margin: 12px 0; padding: 4px 12px 12px } .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 0 12px }

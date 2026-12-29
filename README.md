@@ -9,13 +9,16 @@ Neon holds the database. Cloudflare Workers runs the server.
 - **Database:** seats, checkout holds, waiting list, attendance, letters, refunds and access rules.
 - **Server:** email-code login, three roles, open batches, waiting list and staff actions.
 
-There are no screens, emails or payments yet. The database is on Neon; the server is not online.
+- **Admin screens:** plain pages for courses, prices, batches and classes. Learners have no screens yet.
+
+There are no payments yet. Login codes can be emailed through Brevo once its key is set. The database is on Neon; the server is not online.
 
 | Folder | What is inside |
 | --- | --- |
 | `db/migrations` | Tables, then the rulebook as functions, then who can access what |
 | `db/tests` | Walks through every rule on a throwaway database |
 | `server/src` | The server. `actions.ts` lists everything a browser may ask for |
+| `server/public` | The screens. Plain on purpose until step 9 |
 | `server/test` | Talks to the running server like a browser would |
 
 ## Rules to keep
@@ -53,7 +56,7 @@ The person logs in once with their email. Then run this in Neon's SQL editor:
 - [x] A. Code home
 - [x] B. Database: on Neon as `ehs-dev` (Singapore, database `ehs`)
 - [ ] C. Login and roles: server tested, screens and emails to come
-- [ ] D. Admin
+- [ ] D. Admin: built and tested, not yet online
 - [ ] E. Checkout and payments
 - [ ] F. Classes, letters and refunds
 - [ ] G. Full rehearsal

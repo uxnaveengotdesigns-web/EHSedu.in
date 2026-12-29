@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Admin | EHS Expert Zone</title>
+<link rel="stylesheet" href="/plain.css">
+<script type="module" src="/admin/admin.js"></script>
+</head>
+<body>
+<header hidden><strong>EHS Expert Zone admin</strong><span id="who"></span><button id="out">Log out</button></header>
+<main>
+  <section id="login" hidden>
+    <h1>Staff login</h1>
+    <form id="ask-code"><label>Email<input name="email" type="email" autocomplete="email" required></label><button class="main">Send code</button></form>
+    <form id="give-code" hidden><p id="sent-to"></p><label>6-digit code<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label><button class="main">Log in</button> <button type="button" id="again">Use another email</button></form>
+    <p role="alert" id="login-problem"></p>
+  </section>
+  <section id="admin" hidden>
+    <p id="said" role="status"></p>
+    <div class="line"><h2>Courses</h2><button id="add-course">Add course</button></div>
+    <div id="courses"></div>
+    <div class="line"><h2>Batches</h2><button id="add-batch" class="main">Add batch</button></div>
+    <p class="quiet">All times are India time.</p>
+    <div id="batches"></div>
+  </section>
+  <noscript>This page needs JavaScript.</noscript>
+</main>
+<dialog><form method="dialog"><h2></h2><div id="fields"></div><p role="alert"></p><button class="main" id="save"></button> <button type="button" id="close">Close</button></form></dialog>
+</body>
+</html>

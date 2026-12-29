@@ -101,6 +101,27 @@ select public.scheduled_jobs(), public.scheduled_jobs() \g /dev/null
 select t.ok((select count(*) = 1 from public.messages where template = 'waitlist_reminder'), 'only the unpaid person is reminded, once');
 select t.ok(t.buy('B2', 'new@x.test') = 'paid', 'after 24 hours anyone can buy');
 
+\echo '--- making and moving batches'
+select t.login('coord@x.test'); set role member;
+select t.ok(public.create_batch((select id from public.courses where kind = 'course'), 'M1', 'English', jsonb_build_array(
+  jsonb_build_object('starts_at', now() + interval '62 days', 'ends_at', now() + interval '62 days 3 hours'),
+  jsonb_build_object('starts_at', now() + interval '60 days', 'ends_at', now() + interval '60 days 3 hours'))) is not null, 'a batch and its classes are made together');
+select t.ok((select enrol_closes_at = now() + interval '59 days' or abs(extract(epoch from enrol_closes_at - now() - interval '59 days')) < 5 from public.batches where name = 'M1'), 'sales stop a day before class 1, even when dates are out of order');
+select t.fails($$select public.create_batch((select id from public.courses where kind = 'webinar'), 'M2', '', jsonb_build_array(
+  jsonb_build_object('starts_at', now() + interval '70 days', 'ends_at', now() + interval '70 days 1 hour'),
+  jsonb_build_object('starts_at', now() + interval '60 days 1 hour', 'ends_at', now() + interval '60 days 2 hours')))$$, 'time_clash', 'one clashing class refuses the whole batch');
+select t.ok(not exists (select 1 from public.batches where name = 'M2'), 'and leaves nothing half-made');
+select t.fails($$select public.create_batch((select id from public.courses where kind = 'course'), 'M3', '', jsonb_build_array(
+  jsonb_build_object('starts_at', now() + interval '5 hours', 'ends_at', now() + interval '6 hours')))$$, 'too_soon', 'a course cannot start tomorrow with sales already closed');
+select t.fails($$select public.create_batch((select id from public.courses where kind = 'course'), 'M4', '', '[]')$$, 'date_missing', 'a batch needs a class');
+select t.fails($$update public.sessions set starts_at = now()$$, '42501', 'times cannot be edited behind the learners'' backs');
+select t.ok(public.move_session((select id from public.sessions where batch_id = t.batch('B2') and number = 1), now() + interval '18 days', now() + interval '18 days 3 hours') = (select count(*) from public.seats where batch_id = t.batch('B2') and status = 'active'), 'moving a class tells everyone with a seat');
+select t.ok((select count(*) from public.messages where template = 'class_moved') > 0, 'the messages are queued');
+select t.fails($$select public.move_session((select id from public.sessions where batch_id = t.batch('M1') and number = 1), now() + interval '62 days', now() + interval '62 days 1 hour')$$, 'time_clash', 'a class cannot move onto another');
+reset role; select t.login('b@x.test'); set role member;
+select t.fails($$select public.create_batch(gen_random_uuid(), 'x', '', '[]')$$, 'staff_only', 'a learner cannot make a batch');
+reset role; select t.login(null);
+
 \echo '--- classes and letters'
 update public.sessions set starts_at = starts_at - interval '20 days', ends_at = ends_at - interval '20 days' where batch_id = t.batch('B1');
 select t.ok(public.record_attendance(t.seat('B1','a@x.test'), id, 135), 'exactly 75% counts') from public.sessions where batch_id = t.batch('B1') and number = 1;

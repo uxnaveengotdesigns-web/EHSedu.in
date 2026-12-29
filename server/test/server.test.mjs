@@ -70,3 +70,33 @@ test("a sixth code in an hour is refused", async () => {
   for (let i = 0; i < 5; i++) assert.equal((await post("/api/login/start", { email: "many@s.test" })).status, 200);
   assert.equal((await post("/api/login/start", { email: "many@s.test" })).status, 429);
 });
+test("staff see the admin data, learners do not", async () => {
+  const get = (cookie) => fetch(BASE + "/api/admin", { headers: { cookie } });
+  assert.equal((await fetch(BASE + "/api/admin")).status, 401);
+  assert.equal((await get(await login("nosy@s.test"))).status, 403);
+  const data = await (await get(coordinator)).json();
+  assert.equal(data.me.role, "coordinator");
+  assert.deepEqual([data.batches[0].sold, data.batches[0].seat_limit, data.sessions.length], [0, 50, 1]);
+});
+test("a batch is made with its classes, and a clash names the other class", async () => {
+  const at = (d, h) => new Date(Date.now() + d * 864e5 + h * 36e5).toISOString();
+  const sessions = [{ starts_at: at(30, 0), ends_at: at(30, 3) }, { starts_at: at(31, 0), ends_at: at(31, 3) }];
+  const [status, made] = await act("create_batch", { course, name: "S2", language: "Tamil", sessions }, coordinator);
+  assert.equal(status, 200);
+  assert.deepEqual(await act("create_batch", { course, name: "S3", language: "", sessions: [{ starts_at: at(31, 1), ends_at: at(31, 2) }] }, coordinator), [409, { error: "time_clash", with: "S2, class 2" }]);
+  const data = await (await fetch(BASE + "/api/admin", { headers: { cookie: owner } })).json();
+  const mine = data.sessions.filter((s) => s.batch_id === made.result);
+  assert.equal(mine.length, 2);
+  assert.deepEqual(await act("move_session", { session: mine[0].id, starts_at: at(29, 0), ends_at: at(29, 3) }, coordinator), [200, { result: 0 }]);
+  assert.equal((await post("/api/admin/meeting", { session: mine[0].id, meeting_ref: " 123 456 " }, coordinator)).status, 200);
+});
+test("courses are added and edited by staff only", async () => {
+  assert.equal((await post("/api/admin/course", { kind: "webinar", title: "W" }, coordinator)).status, 200);
+  assert.equal((await post("/api/admin/course", { kind: "party", title: "W" }, coordinator)).status, 400);
+  assert.equal((await post("/api/admin/course", { kind: "webinar", title: "W" }, await login("nosy2@s.test"))).status, 403);
+});
+test("screens are served with safety headers", async () => {
+  const page = await fetch(BASE + "/admin/");
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get("content-security-policy"), /default-src 'self'/);
+});

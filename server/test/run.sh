@@ -13,4 +13,4 @@ node_modules/.bin/wrangler dev --port "$PORT" --var LOGIN_SECRET:test-secret --v
 export BASE="http://localhost:$PORT"
 for _ in $(seq 60); do curl -fs "$BASE/api/health" >/dev/null 2>&1 && break; sleep 1; done
 curl -fs "$BASE/api/health" >/dev/null || { cat "/tmp/$DB.log"; exit 1; }
-node --test test/server.test.mjs
+node --test test/*.test.mjs

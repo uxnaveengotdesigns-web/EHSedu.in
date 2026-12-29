@@ -1,3 +1,7 @@
 # Copy to .dev.vars for local work. Never use these values online.
 LOGIN_SECRET=any-long-random-text
 SHOW_CODES=yes
+
+# Online, use these instead of SHOW_CODES. Set the key with: npx wrangler secret put BREVO_KEY
+# BREVO_KEY=
+# MAIL_FROM=the sender address you verified in Brevo

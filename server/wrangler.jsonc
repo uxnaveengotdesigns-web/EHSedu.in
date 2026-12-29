@@ -3,6 +3,8 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
+  // Screens. Anything under /api goes to the server code first.
+  "assets": { "directory": "./public", "run_worker_first": ["/api/*"] },
   // Once an hour, not every minute: Neon's free plan needs the database to sleep in between.
   "triggers": { "crons": ["7 * * * *"] },
   // Replace the id after creating the Hyperdrive connection in Cloudflare. Turn its caching off, or seat counts go stale.
