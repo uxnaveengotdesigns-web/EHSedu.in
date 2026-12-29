@@ -9,7 +9,7 @@ Neon holds the database. Cloudflare Workers runs the server.
 - **Database:** seats, checkout holds, waiting list, attendance, letters, refunds and access rules.
 - **Server:** email-code login, three roles, open batches, waiting list and staff actions.
 
-There are no screens, emails or payments yet, and nothing is online.
+There are no screens, emails or payments yet. The database is on Neon; the server is not online.
 
 | Folder | What is inside |
 | --- | --- |
@@ -40,6 +40,8 @@ To update a database:
 
     DATABASE_URL=... bash db/migrate.sh
 
+To prove two databases have the same tables, rules and access, run `db/tests/fingerprint.sql` on both and compare.
+
 ## Make the first owner
 
 The person logs in once with their email. Then run this in Neon's SQL editor:
@@ -49,7 +51,7 @@ The person logs in once with their email. Then run this in Neon's SQL editor:
 ## Build order
 
 - [x] A. Code home
-- [ ] B. Database: tested, not yet on Neon
+- [x] B. Database: on Neon as `ehs-dev` (Singapore, database `ehs`)
 - [ ] C. Login and roles: server tested, screens and emails to come
 - [ ] D. Admin
 - [ ] E. Checkout and payments
