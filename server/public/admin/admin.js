@@ -10,6 +10,7 @@ const WORDS = {
   name_missing: "Give the batch a name.", too_soon: "Class 1 is too soon. Course sales stop 24 hours before it.", class_is_over: "This class is already over.",
   reason_needed: "Write a reason.", cannot_cancel: "This batch is already cancelled.", check_your_input: "Check what you typed.",
 };
+const PAY = { created: "not paid", failed: "failed", paid: "paid", needs_review: "needs review" };
 const explain = (e) => (e.error === "time_clash" ? `Same time as another class${e.with ? `: ${e.with}` : ""}. Nothing was saved.` : WORDS[e.error] ?? "Something went wrong. Nothing was saved. Try again.");
 
 async function call(path, body) {
@@ -91,6 +92,9 @@ function draw() {
       owner ? button("Set price", () => ask(`Price of ${c.title}`, [...priceFields(c.price_paise), { type: "note", label: "People who already paid are not affected." }], "Save price",
         async (v) => { await call("/api/do/set_course_price", { course: c.id, paise: toPaise(v) }); return "Price saved."; })) : null))) : [el("p", { textContent: "No courses yet. Add one to start." })]));
   $("#add-batch").disabled = !data.courses.length;
+  $("#payments").replaceChildren(...(data.payments.length ? data.payments.map((p) => el("li", {},
+    el("span", { textContent: `${p.full_name || p.email} · ${p.batch} · ${rupees(p.amount_paise)} · ${when(p.at)}${p.receipt_number ? ` · receipt ${p.receipt_number}` : ""}` }),
+    el("span", { className: p.status === "paid" ? "tag open" : "tag", textContent: PAY[p.status] + (p.review_reason ? `: ${p.review_reason.replaceAll("_", " ")}` : "") }))) : [el("li", { textContent: "No payments yet." })]));
   $("#batches").replaceChildren(...(data.batches.length ? data.batches.map((b) => batchCard(b, owner)) : [el("p", { textContent: "No batches yet." })]));
 }
 

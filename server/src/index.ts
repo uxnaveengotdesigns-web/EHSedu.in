@@ -2,8 +2,9 @@ import type { Client } from "pg";
 import { actions } from "./actions";
 import { withDb, type Who } from "./db";
 import { sendLoginCode, type Mail } from "./mail";
+import { collected, newOrder, payMode, signedWith, type Pay } from "./pay";
 
-interface Env extends Mail {
+interface Env extends Mail, Pay {
   DB: Hyperdrive;
   LOGIN_SECRET: string;
   /** Local testing only: returns the login code instead of emailing it. */
@@ -74,6 +75,25 @@ async function onlyStaff(c: Client, id: string) {
   if (role !== "owner" && role !== "coordinator") throw new Refused(403, "not_allowed");
 }
 
+/** Keeps the digits. Ten digits are taken as an Indian mobile number. */
+function phoneNumber(typed: string) {
+  const digits = typed.replace(/[\s()-]/g, "");
+  if (/^[6-9]\d{9}$/.test(digits)) return `+91${digits}`;
+  if (/^\+[1-9]\d{7,14}$/.test(digits)) return digits;
+  throw new Refused(400, "check_phone");
+}
+
+/** Gives the seat once Razorpay itself says the money is in. Safe to call twice: the buyer's page and Razorpay both do. */
+async function settle(env: Env, order: string, payment: string, event: string) {
+  const db = env.DB.connectionString;
+  const ours = await withDb(db, { role: "server" }, async (c) => (await c.query("select 1 from public.payments where gateway_order_id = $1", [order])).rowCount);
+  if (!ours) return "not_ours";
+  const paid = await collected(env, payment);
+  if (!paid || paid.order_id !== order) return "waiting";
+  return withDb(db, { role: "server" }, async (c) =>
+    (await c.query("select result from public.confirm_payment($1, $2, $3, $4, $5)", [event, order, paid.id, paid.amount, paid.method])).rows[0].result as string);
+}
+
 async function handle(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const db = env.DB.connectionString;
@@ -81,12 +101,12 @@ async function handle(request: Request, env: Env): Promise<Response> {
 
   if (route === "GET /api/health") {
     // Names of missing settings only, never their values.
-    const missing = (["LOGIN_SECRET", "MAIL_USER", "MAIL_PASSWORD"] as const).filter((name) => !env[name]);
+    const missing = (["LOGIN_SECRET", "MAIL_USER", "MAIL_PASSWORD", "RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "RAZORPAY_WEBHOOK_SECRET"] as const).filter((name) => !env[name]);
     const database = await withDb(db, { role: "server" }, (c) => c.query("select 1")).then(() => "ok", (error) => {
       console.error("database not reachable", (error as Error).message);
       return "not reachable";
     });
-    return json({ ok: database === "ok" && !!env.LOGIN_SECRET, database, missing }, database === "ok" && env.LOGIN_SECRET ? 200 : 503);
+    return json({ ok: database === "ok" && !!env.LOGIN_SECRET, database, payments: payMode(env), missing }, database === "ok" && env.LOGIN_SECRET ? 200 : 503);
   }
   if (!env.LOGIN_SECRET) throw new Refused(503, "not_set_up");
   if (route === "GET /api/batches") {
@@ -97,6 +117,51 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const place = await withDb(db, { role: "server" }, async (c) =>
       (await c.query("select public.join_waitlist($1, $2, $3, $4) as place", [text(b, "course", 36), text(b, "email"), text(b, "name", 120), text(b, "phone", 20)])).rows[0].place);
     return json({ place });
+  }
+  if (route === "POST /api/checkout") {
+    const b = await readBody(request, url);
+    const [batch, email, name, phone] = [text(b, "batch", 36), text(b, "email"), text(b, "name", 120), phoneNumber(text(b, "phone", 20))];
+    if (payMode(env) === "off") throw new Refused(503, "payments_not_set_up");
+    const held = await withDb(db, { role: "server" }, async (c) => {
+      const shown = await c.query("select 1 from public.batches b join public.courses c on c.id = b.course_id where b.id = $1 and c.published", [batch]);
+      if (!shown.rowCount) throw new Refused(400, "batch_not_open");
+      return (await c.query(`select s.*, p.gateway_order_id, extract(epoch from s.hold_expires_at - now())::int as seconds
+        from public.start_checkout($1, $2, $3, $4, $5) s left join public.payments p on p.id = s.payment_id`, [batch, email, name, phone, b.age_confirmed === true])).rows[0];
+    });
+    let order = held.gateway_order_id as string | null;
+    if (!order) {
+      const made = await newOrder(env, held.payment_id, held.amount_paise).catch((error) => {
+        console.error("order not made", (error as Error).message);
+        throw new Refused(502, "payment_not_started");
+      });
+      order = await withDb(db, { role: "server" }, async (c) => {
+        await c.query("select public.set_gateway_order($1, $2)", [held.payment_id, made]);
+        return (await c.query("select gateway_order_id from public.payments where id = $1", [held.payment_id])).rows[0].gateway_order_id;
+      });
+    }
+    return json({ order, key: env.RAZORPAY_KEY_ID, amount: held.amount_paise, seconds: held.seconds, name, email, phone });
+  }
+  if (route === "POST /api/checkout/finish") {
+    const b = await readBody(request, url);
+    const [order, payment, signature] = [text(b, "order", 60), text(b, "payment", 60), text(b, "signature", 64)];
+    if (payMode(env) === "off") throw new Refused(503, "payments_not_set_up");
+    if (!(await signedWith(env.RAZORPAY_KEY_SECRET!, `${order}|${payment}`, signature))) throw new Refused(400, "payment_not_genuine");
+    return json({ result: await settle(env, order, payment, `page:${payment}`) });
+  }
+  if (route === "POST /api/razorpay") {
+    // Razorpay calls this itself, so a seat is given even if the buyer closes the page.
+    const raw = await request.text();
+    if (!env.RAZORPAY_WEBHOOK_SECRET || payMode(env) === "off") throw new Refused(503, "payments_not_set_up");
+    if (!(await signedWith(env.RAZORPAY_WEBHOOK_SECRET, raw, request.headers.get("x-razorpay-signature") ?? ""))) throw new Refused(400, "payment_not_genuine");
+    const event = JSON.parse(raw) as { event: string; payload?: { payment?: { entity?: { id: string; order_id: string | null } } } };
+    const paid = event.payload?.payment?.entity;
+    if (!paid?.order_id) return json({ result: "ignored" });
+    if (event.event === "payment.failed") {
+      await withDb(db, { role: "server" }, (c) => c.query("select public.fail_payment($1)", [paid.order_id]));
+      return json({ result: "failed" });
+    }
+    if (event.event !== "payment.captured" && event.event !== "payment.authorized") return json({ result: "ignored" });
+    return json({ result: await settle(env, paid.order_id, paid.id, request.headers.get("x-razorpay-event-id") ?? `hook:${paid.id}`) });
   }
   if (route === "POST /api/login/start") {
     const email = text(await readBody(request, url), "email").toLowerCase();
@@ -148,6 +213,8 @@ async function handle(request: Request, env: Env): Promise<Response> {
           (select min(s.starts_at) from public.sessions s where s.batch_id = b.id) as first_class
           from public.batches b order by first_class desc nulls first`),
         sessions: await rows("select id, batch_id, number, starts_at, ends_at, meeting_ref, status from public.sessions order by starts_at"),
+        payments: await rows(`select p.id, f.full_name, f.email, b.name as batch, p.amount_paise, p.status, p.review_reason, p.receipt_number, coalesce(p.paid_at, p.created_at) as at
+          from public.payments p join public.profiles f on f.id = p.profile_id join public.batches b on b.id = p.batch_id order by p.created_at desc limit 50`),
       };
     }));
   }

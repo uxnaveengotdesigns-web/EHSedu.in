@@ -44,7 +44,7 @@ test("only the owner sets prices, only staff open batches", async () => {
   assert.deepEqual(await act("open_batch", { batch }, coordinator), [200, { result: 0 }]);
 });
 test("visitors see the batch with 50 seats and no private details", async () => {
-  const [b] = await (await fetch(BASE + "/api/batches")).json();
+  const b = (await (await fetch(BASE + "/api/batches")).json()).find((x) => x.batch_id === batch);
   assert.equal(b.seats_left, 50);
   assert.equal(b.price_paise, 49900);
   assert.ok(!("meeting_ref" in b));
@@ -76,7 +76,9 @@ test("staff see the admin data, learners do not", async () => {
   assert.equal((await get(await login("nosy@s.test"))).status, 403);
   const data = await (await get(coordinator)).json();
   assert.equal(data.me.role, "coordinator");
-  assert.deepEqual([data.batches[0].sold, data.batches[0].seat_limit, data.sessions.length], [0, 50, 1]);
+  const b = data.batches.find((x) => x.id === batch);
+  assert.deepEqual([b.sold, b.seat_limit, data.sessions.length], [0, 50, 1]);
+  assert.ok(Array.isArray(data.payments));
 });
 test("a batch is made with its classes, and a clash names the other class", async () => {
   const at = (d, h) => new Date(Date.now() + d * 864e5 + h * 36e5).toISOString();
@@ -102,5 +104,5 @@ test("screens are served with safety headers", async () => {
 });
 test("the health page names missing settings and never shows a value", async () => {
   const text = await (await fetch(BASE + "/api/health")).text();
-  assert.deepEqual(JSON.parse(text), { ok: true, database: "ok", missing: ["MAIL_USER", "MAIL_PASSWORD"] });
+  assert.deepEqual(JSON.parse(text), { ok: true, database: "ok", payments: "off", missing: ["MAIL_USER", "MAIL_PASSWORD", "RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "RAZORPAY_WEBHOOK_SECRET"] });
 });

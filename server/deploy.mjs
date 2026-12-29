@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const names = ["LOGIN_SECRET", "MAIL_USER", "MAIL_PASSWORD"];
+const names = ["LOGIN_SECRET", "MAIL_USER", "MAIL_PASSWORD", "RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "RAZORPAY_WEBHOOK_SECRET"];
 const found = Object.fromEntries(names.filter((n) => process.env[n]?.trim()).map((n) => [n, process.env[n].trim()]));
 const env = Object.fromEntries(Object.entries(process.env).filter(([n]) => !names.includes(n)));
 const folder = mkdtempSync(join(tmpdir(), "ehs-"));

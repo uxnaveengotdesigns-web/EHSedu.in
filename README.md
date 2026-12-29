@@ -9,9 +9,10 @@ Neon holds the database. Cloudflare Workers runs the server.
 - **Database:** seats, checkout holds, waiting list, attendance, letters, refunds and access rules.
 - **Server:** email-code login, three roles, open batches, waiting list and staff actions.
 
-- **Admin screens:** plain pages for courses, prices, batches and classes. Learners have no screens yet.
+- **Admin screens:** plain pages for courses, prices, batches, classes and the latest payments.
+- **Checkout:** `/join/` lists open batches and takes payment through Razorpay.
 
-There are no payments yet. Login codes are emailed through Google Workspace once its app password is set. The database is on Neon; the server is not online.
+Online at https://ehsedu-in.ehsexpertzone.workers.dev. Payments stay off until the Razorpay keys are set. Queued messages, such as "seat confirmed", are saved but not emailed yet.
 
 | Folder | What is inside |
 | --- | --- |
@@ -26,6 +27,8 @@ There are no payments yet. Login codes are emailed through Google Workspace once
 - Seats, money, refunds and letters change only through the database functions.
 - The server connects as the database owner, then drops to `visitor` or `member` for each request. Use the `server` role only for work no browser should do.
 - `confirm_payment` must be called only after Razorpay's signature is checked.
+- A seat is given only after Razorpay itself confirms the money, never on the word of the browser.
+- Before real sales, add a bot check to checkout: a script could hold every seat for 10 minutes at a time.
 - `SHOW_CODES` is for local testing. Online, it would let anyone log in as anyone.
 - Amounts are in paise and times are in UTC.
 - Never commit keys, passwords or the Neon connection string.
@@ -48,8 +51,13 @@ To prove two databases have the same tables, rules and access, run `db/tests/fin
 ## Put it online
 
 Cloudflare builds every push to `main`: root directory `server`, deploy command `npm run deploy`.
-That command also hands `LOGIN_SECRET`, `MAIL_USER` and `MAIL_PASSWORD` to the site if they are saved as build secrets.
+That command also hands these to the site if they are saved as build secrets: `LOGIN_SECRET`, `MAIL_USER`, `MAIL_PASSWORD`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`.
 `/api/health` lists the names of any that are missing.
+
+## Razorpay
+
+Webhook address: `/api/razorpay`. Events: `payment.authorized`, `payment.captured`, `payment.failed`.
+`rzp_test_` keys move no real money. `/api/health` shows `payments` as `off`, `test` or `live`.
 
 ## Make the first owner
 
@@ -61,8 +69,8 @@ The person logs in once with their email. Then run this in Neon's SQL editor:
 
 - [x] A. Code home
 - [x] B. Database: on Neon as `ehs-dev` (Singapore, database `ehs`)
-- [ ] C. Login and roles: server tested, screens and emails to come
-- [ ] D. Admin: built and tested, not yet online
-- [ ] E. Checkout and payments
+- [x] C. Login and roles: staff login works online with emailed codes
+- [x] D. Admin: online, first batch saved
+- [ ] E. Checkout and payments: built and tested, waiting for Razorpay test keys
 - [ ] F. Classes, letters and refunds
 - [ ] G. Full rehearsal

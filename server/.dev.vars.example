@@ -7,3 +7,5 @@ SHOW_CODES=yes
 # MAIL_USER      the Google Workspace address that sends
 # MAIL_PASSWORD  its app password, never the normal password
 # MAIL_FROM      optional, an alias to show as the sender
+# RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET   from Razorpay. rzp_test_ keys move no real money
+# RAZORPAY_WEBHOOK_SECRET                the text you typed when adding the webhook in Razorpay

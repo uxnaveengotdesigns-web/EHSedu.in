@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Join a batch | EHS Expert Zone</title>
+<link rel="stylesheet" href="/plain.css">
+<script src="https://checkout.razorpay.com/v1/checkout.js" defer></script>
+<script type="module" src="/join/join.js"></script>
+</head>
+<body>
+<main>
+  <h1>Join a batch</h1>
+  <p id="test-mode" hidden><strong>Test mode.</strong> No real money is taken.</p>
+  <p role="status" id="status">Loading batches…</p>
+  <div id="batches"></div>
+  <form id="details" hidden>
+    <h2 id="chosen"></h2>
+    <label>Full name<input name="name" autocomplete="name" maxlength="120" required></label>
+    <label>Email<input name="email" type="email" autocomplete="email" required></label>
+    <label>WhatsApp number<input name="phone" type="tel" autocomplete="tel" maxlength="20" required></label>
+    <label class="tick" id="age"><input name="age" type="checkbox" required> I am 18 or older</label>
+    <p role="alert" id="problem"></p>
+    <button class="main" id="go"></button> <button type="button" id="back">Back</button>
+  </form>
+  <noscript>This page needs JavaScript.</noscript>
+</main>
+</body>
+</html>
