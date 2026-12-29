@@ -7,6 +7,8 @@
   "assets": { "directory": "./public", "run_worker_first": ["/api/*"] },
   // Once an hour, not every minute: Neon's free plan needs the database to sleep in between.
   "triggers": { "crons": ["7 * * * *"] },
-  // Replace the id after creating the Hyperdrive connection in Cloudflare. Turn its caching off, or seat counts go stale.
-  "hyperdrive": [{ "binding": "DB", "id": "00000000000000000000000000000000" }]
+  // The ehs-dev connection to Neon. The id is not a password. Keep its caching off, or seat counts go stale.
+  // Run next to the database in Singapore: one request makes several trips to it.
+  "placement": { "region": "aws:ap-southeast-1" },
+  "hyperdrive": [{ "binding": "DB", "id": "c7182d71d24f4b4186986763db25e126" }]
 }
