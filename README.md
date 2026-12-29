@@ -11,7 +11,7 @@ Neon holds the database. Cloudflare Workers runs the server.
 
 - **Admin screens:** plain pages for courses, prices, batches and classes. Learners have no screens yet.
 
-There are no payments yet. Login codes can be emailed through Brevo once its key is set. The database is on Neon; the server is not online.
+There are no payments yet. Login codes are emailed through Google Workspace once its app password is set. The database is on Neon; the server is not online.
 
 | Folder | What is inside |
 | --- | --- |
