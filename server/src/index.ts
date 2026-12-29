@@ -75,15 +75,20 @@ async function onlyStaff(c: Client, id: string) {
 }
 
 async function handle(request: Request, env: Env): Promise<Response> {
-  if (!env.LOGIN_SECRET) throw new Error("LOGIN_SECRET is not set");
   const url = new URL(request.url);
   const db = env.DB.connectionString;
   const route = `${request.method} ${url.pathname}`;
 
   if (route === "GET /api/health") {
-    await withDb(db, { role: "server" }, (c) => c.query("select 1"));
-    return json({ ok: true });
+    // Names of missing settings only, never their values.
+    const missing = (["LOGIN_SECRET", "MAIL_USER", "MAIL_PASSWORD"] as const).filter((name) => !env[name]);
+    const database = await withDb(db, { role: "server" }, (c) => c.query("select 1")).then(() => "ok", (error) => {
+      console.error("database not reachable", (error as Error).message);
+      return "not reachable";
+    });
+    return json({ ok: database === "ok" && !!env.LOGIN_SECRET, database, missing }, database === "ok" && env.LOGIN_SECRET ? 200 : 503);
   }
+  if (!env.LOGIN_SECRET) throw new Refused(503, "not_set_up");
   if (route === "GET /api/batches") {
     return json(await withDb(db, { role: "visitor" }, async (c) => (await c.query("select * from public.open_batches()")).rows));
   }

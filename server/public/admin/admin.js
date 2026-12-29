@@ -1,5 +1,6 @@
 const $ = (q, at = document) => at.querySelector(q);
 const WORDS = {
+  not_set_up: "The server is not fully set up yet. LOGIN_SECRET is missing in Cloudflare.",
   wrong_code: "That code is wrong or too old. Try again or ask for a new one.", too_many_codes: "Five codes were sent this hour. Wait a while and try again.",
   email_not_sent: "The code could not be emailed. Email may not be set up yet.", bad_email: "Check the email address.",
   not_allowed: "Your login cannot do this.", staff_only: "This page is for staff only.", owner_only: "Only the owner can do this.",

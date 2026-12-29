@@ -100,3 +100,7 @@ test("screens are served with safety headers", async () => {
   assert.equal(page.status, 200);
   assert.match(page.headers.get("content-security-policy"), /default-src 'self'/);
 });
+test("the health page names missing settings and never shows a value", async () => {
+  const text = await (await fetch(BASE + "/api/health")).text();
+  assert.deepEqual(JSON.parse(text), { ok: true, database: "ok", missing: ["MAIL_USER", "MAIL_PASSWORD"] });
+});
