@@ -51,7 +51,7 @@ function openRazorpay(o) {
       $("#details").hidden = true; say("Checking your payment…");
       try {
         const { result } = await call("/api/checkout/finish", { order: o.order, payment: r.razorpay_payment_id, signature: r.razorpay_signature });
-        say(result === "paid" ? `Payment received. Your seat in ${batch.name} is booked.` : `Your seat is not confirmed yet. ${PAID_BUT}`);
+        say(result === "paid" ? `Payment received. Your seat in ${batch.name} is booked. We are emailing your receipt. Log in at “My courses” with the same email any time.` : `Your seat is not confirmed yet. ${PAID_BUT}`);
       } catch { say(`We could not confirm your seat yet. ${PAID_BUT}`); }
     },
     modal: { ondismiss: () => { if (!done) $("#problem").textContent = `Payment not finished. Your seat is held for a few minutes. ${PAID_BUT}`; } },

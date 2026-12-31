@@ -4,17 +4,32 @@ import { createHmac } from "node:crypto";
 import { createServer } from "node:http";
 import { test, before, after } from "node:test";
 import pg from "pg";
+import { pretendMail } from "./pretend-mail.mjs";
 
-const { PAY_BASE, PAY_PORT, BASE, DATABASE_URL } = process.env;
+const { PAY_BASE, PAY_PORT, PAY_MAIL_PORT, BASE, DATABASE_URL } = process.env;
 const db = new pg.Client({ connectionString: DATABASE_URL });
-const bank = {}, orders = [];
-let down = false;
+const bank = {}, orders = [], refunds = [], keys = [];
+const mail = pretendMail();
+let down = false, refundRule = "processed";
 const razorpay = createServer(async (req, res) => {
   let raw = ""; for await (const part of req) raw += part;
   const answer = (status, data) => { res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(data)); };
   if (down) return answer(500, {});
   if (req.headers.authorization !== "Basic " + Buffer.from("rzp_test_abc:key-secret").toString("base64")) return answer(401, {});
   if (req.url === "/v1/orders") { const o = { id: `order_${orders.length + 1}`, ...JSON.parse(raw) }; orders.push(o); return answer(200, o); }
+  const [, forOrder] = req.url.match(/^\/v1\/orders\/(\w+)\/payments$/) ?? [];
+  if (forOrder) return answer(200, { items: Object.values(bank).filter((p) => p.order_id === forOrder) });
+  const [, oneRefund] = req.url.match(/^\/v1\/refunds\/(\w+)$/) ?? [];
+  if (oneRefund) return answer(200, refunds.find((x) => x.id === oneRefund));
+  const [, paidFor, all] = req.url.match(/^\/v1\/payments\/(\w+)\/refund(s)?$/) ?? [];
+  if (all) return answer(200, { items: refunds.filter((x) => x.payment_id === paidFor) });
+  if (paidFor) {
+    const key = req.headers["x-refund-idempotency"]; keys.push(key);
+    if (refundRule === "poor") return answer(400, { error: { description: "Your account does not have enough balance" } });
+    const made = { id: `rfnd_${refunds.length + 1}`, payment_id: paidFor, status: refundRule === "lost" ? "processed" : refundRule, ...JSON.parse(raw) };
+    refunds.push(made);
+    return refundRule === "lost" ? answer(504, {}) : answer(200, made);
+  }
   const [, id, capture] = req.url.match(/^\/v1\/payments\/(\w+)(\/capture)?$/) ?? [];
   if (!bank[id]) return answer(404, {});
   if (capture) bank[id].status = "captured";
@@ -33,11 +48,11 @@ const seats = async (email) => (await db.query("select count(*)::int n from seat
 
 let batch, course;
 before(async () => {
-  await db.connect(); await new Promise((ok) => razorpay.listen(PAY_PORT, ok));
+  await db.connect(); await new Promise((ok) => razorpay.listen(PAY_PORT, ok)); await new Promise((ok) => mail.server.listen(PAY_MAIL_PORT, ok));
   course = (await db.query("insert into courses (kind, title, price_paise, published) values ('course','Pay',49900,true) returning id")).rows[0].id;
   batch = (await db.query("insert into batches (course_id, name, enrol_closes_at, status) values ($1,'P1', now() + interval '9 days', 'open') returning id", [course])).rows[0].id;
 });
-after(async () => { await db.end(); razorpay.close(); });
+after(async () => { await db.end(); razorpay.close(); mail.server.close(); });
 
 test("a buyer pays and gets one seat, even when told twice", async () => {
   const [status, o] = await buy("a@p.test");
@@ -118,4 +133,141 @@ test("only the buying page may load Razorpay", async () => {
   const policy = async (path) => (await fetch(PAY_BASE + path)).headers.get("content-security-policy");
   assert.match(await policy("/join/"), /^default-src 'self'; script-src 'self' https:\/\/checkout\.razorpay\.com;[^,]*$/);
   assert.doesNotMatch(await policy("/admin/"), /razorpay/);
+});
+
+// ---- receipts, refunds, approvals and emails
+const until = async (what, check) => { for (let i = 0; i < 60; i++) { const v = await check(); if (v) return v; await new Promise((ok) => setTimeout(ok, 150)); } assert.fail(`never happened: ${what}`); };
+const mailed = (to, subject) => until(`email to ${to}: ${subject}`, () => mail.letters().find((l) => l.to === to && l.subject.includes(subject)));
+const login = async (email) => { const [, { code }] = await post("/api/login/start", { email }); const r = await fetch(PAY_BASE + "/api/login/finish", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, code }) }); return { cookie: r.headers.get("set-cookie").split(";")[0] }; };
+const act = (name, body, who) => post(`/api/do/${name}`, body, who);
+const get = async (path, who) => { const r = await fetch(PAY_BASE + path, { headers: who }); return [r.status, r.headers.get("content-type").includes("json") ? await r.json() : await r.text()]; };
+const refundOf = async (email) => (await db.query("select r.* from refunds r join payments p on p.id = r.payment_id join profiles f on f.id = p.profile_id where f.email = $1 order by r.created_at desc limit 1", [email])).rows[0];
+const buyer = async (email) => { const [, o] = await buy(email); const id = `pay_${email.split("@")[0]}`; pay(id, o.order); assert.deepEqual(await finish(o.order, id), [200, { result: "paid" }]); const who = await login(email); const [, my] = await get("/api/my", who); return { who, seat: my.payments[0].seat_id, payment: my.payments[0].id }; };
+const approve = async (email, amount = 49900) => act("decide_refund", { refund: (await refundOf(email)).id, approve: true, amount, reason: "Fine" }, boss);
+let boss, helper;
+
+test("staff log in for the money tests", async () => {
+  await db.query("update courses set published = true where id = $1", [course]);
+  await db.query("insert into sessions (batch_id, number, starts_at, ends_at) values ($1, 1, now() + interval '100 days', now() + interval '100 days 3 hours')", [batch]);
+  await db.query("insert into profiles (email, role) values ('boss@p.test','owner'), ('helper@p.test','coordinator')");
+  [boss, helper] = [await login("boss@p.test"), await login("helper@p.test")];
+});
+test("a buyer is emailed the receipt, and only they and staff can open it", async () => {
+  const { who, payment } = await buyer("r1@p.test");
+  const letter = await mailed("r1@p.test", "Your seat is booked: Pay, P1");
+  assert.match(letter.text, new RegExp(`https://site.test/my/receipt/\\?id=${payment}`));
+  assert.match(letter.text, /₹499[\s\S]*Class 1:/);
+  const [status, receipt] = await get(`/api/receipt?id=${payment}`, who);
+  assert.deepEqual([status, receipt.amount_paise, receipt.receipt.course, receipt.gateway_payment_id], [200, 49900, "Pay", "pay_r1"]);
+  assert.equal((await get(`/api/receipt?id=${payment}`, boss))[0], 200);
+  assert.equal((await get(`/api/receipt?id=${payment}`, await login("a@p.test")))[0], 404);
+  assert.equal((await get(`/api/receipt?id=${payment}`))[0], 401);
+  assert.equal((await get("/api/receipt?id=nonsense", who))[0], 400);
+});
+test("refund: the learner asks, only the owner approves, Razorpay sends it, everyone is told", async () => {
+  const { who, seat, payment } = await buyer("r2@p.test");
+  assert.equal((await act("request_refund", { seat, reason: "Travel" }, who))[0], 200);
+  assert.match((await mailed("boss@p.test", "Refund request: Asha")).text, /Travel/);
+  await mailed("r2@p.test", "We received your refund request");
+  assert.equal((await act("decide_refund", { refund: (await refundOf("r2@p.test")).id, approve: true, amount: 49900, reason: "x" }, helper))[0], 403);
+  assert.equal((await approve("r2@p.test"))[0], 200);
+  await until("refund finished", async () => (await refundOf("r2@p.test")).status === "processed");
+  assert.deepEqual([refunds.at(-1).amount, refunds.at(-1).payment_id], [49900, "pay_r2"]);
+  await mailed("r2@p.test", "Refund approved: ₹499"); await mailed("r2@p.test", "Refund sent: ₹499");
+  assert.equal(await seats("r2@p.test"), 0);
+  assert.equal((await get(`/api/receipt?id=${payment}`, who))[1].refunds[0].amount_paise, 49900);
+});
+test("a learner can take the request back and keeps the seat", async () => {
+  const { who, seat } = await buyer("r3@p.test");
+  await act("request_refund", { seat, reason: "Hmm" }, who);
+  assert.equal((await act("withdraw_refund", { refund: (await refundOf("r3@p.test")).id }, who))[0], 200);
+  assert.deepEqual(await approve("r3@p.test"), [400, { error: "already_decided" }]);
+  assert.equal(await seats("r3@p.test"), 1);
+});
+test("a slow refund finishes when Razorpay's message comes, once", async () => {
+  const { who, seat } = await buyer("r4@p.test");
+  await act("request_refund", { seat, reason: "Ill" }, who);
+  refundRule = "pending"; await approve("r4@p.test", 20000);
+  const mine = await until("sent to Razorpay", async () => { const r = await refundOf("r4@p.test"); return r.gateway_refund_id && r; });
+  assert.deepEqual([mine.status, mine.amount_paise], ["approved", 20000]);
+  assert.deepEqual(await act("mark_refund_paid", { refund: mine.id, reference: "X" }, boss), [400, { error: "cannot_mark_paid" }]);
+  const news = JSON.stringify({ event: "refund.processed", payload: { refund: { entity: refunds.at(-1) } } });
+  const tell = (secret) => post("/api/razorpay", news, { "x-razorpay-signature": sign(secret, news) });
+  assert.equal((await tell("guess"))[0], 400);
+  assert.deepEqual([await tell("hook-secret"), await tell("hook-secret")], [[200, { result: "noted" }], [200, { result: "ignored" }]]);
+  assert.equal((await refundOf("r4@p.test")).status, "processed");
+  refundRule = "processed";
+});
+test("Razorpay says no: the owner is told, and can retry or pay by hand", async () => {
+  const { who, seat } = await buyer("r5@p.test");
+  await act("request_refund", { seat, reason: "Ill" }, who);
+  refundRule = "poor"; await approve("r5@p.test");
+  const stuck = await until("refund stuck", async () => { const r = await refundOf("r5@p.test"); return r.by_hand_ok && r; });
+  assert.match(stuck.problem, /enough balance/);
+  await mailed("boss@p.test", "Refund not sent");
+  refundRule = "processed";
+  assert.equal((await act("retry_refund", { refund: stuck.id }, helper))[0], 403);
+  assert.equal((await act("retry_refund", { refund: stuck.id }, boss))[0], 200);
+  await until("retry works", async () => (await refundOf("r5@p.test")).status === "processed");
+  assert.deepEqual(keys.slice(-2), [`${stuck.id}-1`, `${stuck.id}-2`]);
+});
+test("a lost answer never pays twice", async () => {
+  const { who, seat } = await buyer("r6@p.test");
+  await act("request_refund", { seat, reason: "Ill" }, who);
+  refundRule = "lost"; await approve("r6@p.test");
+  await until("answer lost", async () => (await refundOf("r6@p.test")).problem);
+  assert.equal((await refundOf("r6@p.test")).by_hand_ok, false);
+  refundRule = "processed";
+  assert.equal((await fetch(PAY_BASE + "/cdn-cgi/handler/scheduled")).status, 200);
+  await until("found again", async () => (await refundOf("r6@p.test")).status === "processed");
+  assert.equal(refunds.filter((x) => x.payment_id === "pay_r6").length, 1);
+});
+test("the hourly check finds a payment nobody told us about", async () => {
+  const [, o] = await buy("r7@p.test"); pay("pay_r7", o.order);
+  await db.query("update payments set created_at = now() - interval '20 minutes' where gateway_order_id = $1", [o.order]);
+  // Others are waiting too and each run looks at a few, so make this the only one.
+  await db.query("update payments set created_at = now() - interval '1 day' where status in ('created', 'failed') and gateway_order_id <> $1", [o.order]);
+  await fetch(PAY_BASE + "/cdn-cgi/handler/scheduled");
+  await until("seat found", async () => (await seats("r7@p.test")) === 1);
+});
+test("direct payment: seat, receipt, and paying back by hand", async () => {
+  const add = { batch, email: "R8@p.test", name: "Dev", phone: "9876543210", paise: 45000, method: "upi", reference: "UTR1", age_confirmed: true };
+  assert.equal((await act("record_payment", add, helper))[0], 403);
+  assert.deepEqual(await act("record_payment", { ...add, email: "two words@p.test" }, boss), [400, { error: "bad_email" }]);
+  const [status, { result: payment }] = await act("record_payment", add, boss);
+  assert.equal(status, 200);
+  await mailed("r8@p.test", "Your seat is booked");
+  const seat = (await db.query("select seat_id from payments where id = $1", [payment])).rows[0].seat_id;
+  assert.equal((await act("ask_refund_for", { seat, reason: "Called us" }, helper))[0], 200);
+  const before = refunds.length; await approve("r8@p.test", 45000);
+  assert.match((await mailed("r8@p.test", "Refund approved")).text, /send it to you directly/);
+  assert.equal((await act("mark_refund_paid", { refund: (await refundOf("r8@p.test")).id, reference: "UTR2" }, boss))[0], 200);
+  assert.match((await mailed("r8@p.test", "Refund sent: ₹450")).text, /UTR2/);
+  assert.equal(refunds.length, before);
+});
+test("the admin page and the accountant's file show the money; learners get neither", async () => {
+  const [, data] = await get("/api/admin", helper);
+  assert.ok(data.payments.some((p) => p.source === "direct" && p.refunded_paise === 45000));
+  assert.ok(data.refunds.length >= 5 && data.pay_mode === "test" && data.seller.name === "EHS Expert Zone");
+  await db.query("update payments set receipt = jsonb_set(receipt, '{name}', '\"=cmd()\"') where gateway_payment_id = 'pay_r1'");
+  const [status, csv] = await get("/api/admin/payments.csv", boss);
+  assert.equal(status, 200);
+  assert.match(csv, /"'=cmd\(\)"/); assert.match(csv, /"Refund","\d+","Dev".*"450\.00","paid back"/);
+  assert.equal((await get("/api/admin/payments.csv", helper))[0], 403);
+  assert.equal((await post("/api/admin/seller", { name: "X" }, helper))[0], 403);
+  assert.equal((await post("/api/admin/seller", { name: "EHS Expert Zone", address: "Chennai" }, boss))[0], 200);
+});
+test("one refused address does not stop the other emails", async () => {
+  mail.rules.refuseTo = "r9@p.test";
+  const ids = (await db.query("insert into profiles (email) values ('r9@p.test'), ('r10@p.test') returning id")).rows;
+  for (const { id } of ids) await db.query("select private.queue($1, 'waitlist_joined', 'x')", [id]);
+  await post("/api/admin/seller", { name: "EHS Expert Zone" }, boss);
+  await mailed("r10@p.test", "waiting list");
+  const state = async () => (await db.query("select m.status, m.attempts from messages m join profiles p on p.id = m.profile_id where p.email = 'r9@p.test'")).rows[0];
+  await until("put back in the queue", async () => (await state()).status === "queued" && (await state()).attempts === 1);
+});
+test("every message the database can queue has words", async () => {
+  await fetch(PAY_BASE + "/cdn-cgi/handler/scheduled");
+  await until("queue empty", async () => (await db.query("select count(*)::int n from messages m join profiles p on p.id = m.profile_id where p.email like '%@p.test' and p.email <> 'r9@p.test' and m.status in ('queued','sending') and m.send_after <= now()")).rows[0].n === 0);
+  for (const l of mail.letters()) assert.doesNotMatch(l.subject + l.text, /undefined|null|NaN|Invalid/);
 });

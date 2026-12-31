@@ -10,6 +10,13 @@ const WORDS = {
   name_missing: "Give the batch a name.", too_soon: "Class 1 is too soon. Course sales stop 24 hours before it.", class_is_over: "This class is already over.",
   reason_needed: "Write a reason.", cannot_cancel: "This batch is already cancelled.", check_your_input: "Check what you typed.",
 };
+Object.assign(WORDS, {
+  already_requested: "A refund for this payment is already open or done.", already_decided: "This was already decided. Reload the page.", wrong_refund_amount: "The refund must be more than zero and not more than what is left of the payment.",
+  seat_not_found: "This seat is no longer active.", reference_needed: "Write the payment reference, such as the UPI reference number.", reference_used: "This reference is already recorded for another payment.",
+  already_has_seat: "This person already has a seat in that batch.", batch_full: "That batch is full.", batch_not_open: "That batch is not open yet, or it was cancelled.", classes_over: "All classes in that batch are over.",
+  person_name_missing: "Write the learner's name.", wrong_amount: "Check the amount.", age_not_confirmed: "Confirm that the learner is 18 or older.", check_phone: "Check the phone number. Use 10 digits, or start with + and the country code.",
+  not_in_review: "This payment is already settled. Reload the page.", cannot_mark_paid: "Razorpay may still be sending this refund, so it cannot be marked as paid by hand.", cannot_retry: "This refund is already on its way.", batch_not_cancelled: "Only a cancelled batch can be refunded in one go.",
+});
 const PAY = { created: "not paid", failed: "failed", paid: "paid", needs_review: "needs review" };
 const explain = (e) => (e.error === "time_clash" ? `Same time as another class${e.with ? `: ${e.with}` : ""}. Nothing was saved.` : WORDS[e.error] ?? "Something went wrong. Nothing was saved. Try again.");
 
@@ -92,11 +99,62 @@ function draw() {
       owner ? button("Set price", () => ask(`Price of ${c.title}`, [...priceFields(c.price_paise), { type: "note", label: "People who already paid are not affected." }], "Save price",
         async (v) => { await call("/api/do/set_course_price", { course: c.id, paise: toPaise(v) }); return "Price saved."; })) : null))) : [el("p", { textContent: "No courses yet. Add one to start." })]));
   $("#add-batch").disabled = !data.courses.length;
-  $("#payments").replaceChildren(...(data.payments.length ? data.payments.map((p) => el("li", {},
-    el("span", { textContent: `${p.full_name || p.email} · ${p.batch} · ${rupees(p.amount_paise)} · ${when(p.at)}${p.receipt_number ? ` · receipt ${p.receipt_number}` : ""}` }),
-    el("span", { className: p.status === "paid" ? "tag open" : "tag", textContent: PAY[p.status] + (p.review_reason ? `: ${p.review_reason.replaceAll("_", " ")}` : "") }))) : [el("li", { textContent: "No payments yet." })]));
+  drawMoney(owner);
   $("#batches").replaceChildren(...(data.batches.length ? data.batches.map((b) => batchCard(b, owner)) : [el("p", { textContent: "No batches yet." })]));
 }
+
+const who = (x) => x.full_name || x.email;
+const reasonField = { name: "reason", label: "Note, shown to the learner", required: true, maxLength: 300 };
+const line = (text, ...rest) => el("li", {}, el("span", { textContent: text }), ...rest);
+
+function drawMoney(owner) {
+  const review = data.payments.filter((p) => p.status === "needs_review" && !p.has_refund);
+  const asked = data.refunds.filter((r) => r.status === "requested"), stuck = data.refunds.filter((r) => r.status === "approved" && (r.by_hand_ok || r.source === "direct"));
+  const cancelled = data.batches.filter((b) => b.status === "cancelled" && asked.some((r) => r.batch_id === b.id));
+  const wait = owner ? null : el("p", { className: "quiet", textContent: "Waiting for the owner." });
+  const cards = [
+    ...cancelled.map((b) => { const n = asked.filter((r) => r.batch_id === b.id).length; return el("div", { className: "card" }, el("h3", { textContent: `${b.name} was cancelled` }), el("p", { textContent: `${n} ${n === 1 ? "refund is" : "refunds are"} waiting. You can approve all of them in full together.` }),
+      wait?.cloneNode(true) ?? button(`Refund all ${n} in full`, () => ask(`Refund everyone in ${b.name}?`, [{ type: "note", label: `${n} full refunds, ${rupees(asked.filter((r) => r.batch_id === b.id).reduce((t, r) => t + r.paid_paise - r.already_paise, 0))} in total. This cannot be undone.` }, { ...reasonField, value: "Batch cancelled" }], "Approve all",
+        async (v) => `${(await call("/api/do/approve_batch_refunds", { batch: b.id, reason: v.reason })).result} refunds approved.`), "main")); }),
+    ...asked.map((r) => { const left = r.paid_paise - r.already_paise; return el("div", { className: "card" }, el("h3", { textContent: `Refund request: ${who(r)}` }),
+      el("p", { textContent: `${r.batch}. Paid ${rupees(r.paid_paise)} on ${when(r.paid_at)}. Classes held: ${r.classes_held} of ${r.classes_total}, attended: ${r.attended}.` }), el("p", { textContent: `Reason: ${r.reason}` }), el("p", { className: "quiet", textContent: [r.email, r.phone].filter(Boolean).join(" · ") }),
+      wait?.cloneNode(true) ?? el("div", { className: "line" },
+        button("Approve", () => ask(`Approve refund for ${who(r)}`, [{ name: "rupees", label: `Amount in rupees (up to ${left / 100})`, type: "number", min: 1, step: "0.01", value: left / 100, required: true }, reasonField,
+          { type: "note", label: `The seat closes at once and goes back on sale. ${r.source === "direct" ? "This was paid directly, so you must send the money yourself." : "Razorpay sends the money back."}` }], "Approve refund",
+          async (v) => { await call("/api/do/decide_refund", { refund: r.id, approve: true, amount: toPaise(v), reason: v.reason }); return "Refund approved. The learner will be told."; }), "main"),
+        button("Decline", () => ask(`Decline refund for ${who(r)}`, [{ type: "note", label: "The learner keeps the seat." }, reasonField], "Decline",
+          async (v) => { await call("/api/do/decide_refund", { refund: r.id, approve: false, amount: null, reason: v.reason }); return "Refund declined. The learner will be told."; })))); }),
+    ...stuck.map((r) => el("div", { className: "card" }, el("h3", { textContent: r.source === "direct" ? `Pay back ${rupees(r.amount_paise)} to ${who(r)}` : `Refund to ${who(r)} was not sent` }),
+      el("p", { textContent: r.source === "direct" ? `Paid by ${r.method}. Send ${rupees(r.amount_paise)} yourself, then record the reference here.` : `Razorpay said: ${r.problem}` }), el("p", { className: "quiet", textContent: [r.email, r.phone].filter(Boolean).join(" · ") }),
+      wait?.cloneNode(true) ?? el("div", { className: "line" }, r.source === "razorpay" ? button("Try again", async () => { try { await call("/api/do/retry_refund", { refund: r.id }); await load("Trying again. Reload in a minute to see the result."); } catch (e) { $("#said").textContent = e.message; } }, "main") : null,
+        button("Mark as paid back", () => ask(`Paid back ${rupees(r.amount_paise)} to ${who(r)}?`, [{ name: "reference", label: "Payment reference, shown to the learner", required: true, maxLength: 100 }, { type: "note", label: "Do this only after you have sent the money." }], "Mark as paid back",
+          async (v) => { await call("/api/do/mark_refund_paid", { refund: r.id, reference: v.reference }); return "Refund finished. The learner will be told."; }))))),
+    ...review.map((p) => { const open = data.batches.filter((b) => ["open", "closed"].includes(b.status) && b.sold < b.seat_limit); return el("div", { className: "card" }, el("h3", { textContent: `Payment without a seat: ${who(p)}` }),
+      el("p", { textContent: `${rupees(p.amount_paise)} for ${p.batch}, ${when(p.at)}. Reason: ${p.review_reason.replaceAll("_", " ")}.` }), el("p", { className: "quiet", textContent: p.email }),
+      el("div", { className: "line" }, owner && open.length ? button("Give a seat", () => ask(`Seat for ${who(p)}`, [{ name: "batch", label: "Batch", options: open.map((b) => [b.id, `${b.name} (${b.seat_limit - b.sold} free)`]) }, { type: "note", label: "Ask the learner first if this is not the batch they chose." }], "Give this seat",
+        async (v) => { await call("/api/do/give_seat", { payment: p.id, batch: v.batch }); return "Seat given. The learner will be told."; }), "main") : null,
+        button("Refund", async () => { try { await call("/api/do/open_refund_for_review", { payment: p.id }); await load("Refund request opened. The owner decides it here."); } catch (e) { $("#said").textContent = e.message; } }))); }),
+  ];
+  $("#todo").hidden = !cards.length; $("#decisions").replaceChildren(...cards);
+  $("#csv").hidden = $("#seller").hidden = !owner;
+  $("#pay-mode").textContent = `${{ off: "Online payment is off until the Razorpay keys are added.", test: "Razorpay is in test mode. No real money moves.", live: "Razorpay is live." }[data.pay_mode]} Showing the latest 100.${data.emails_failed ? ` ${data.emails_failed} emails could not be sent after five tries.` : ""}`;
+  $("#payments").replaceChildren(...(data.payments.length ? data.payments.map((p) => line(
+    `${who(p)} · ${p.batch} · ${rupees(p.amount_paise)} · ${when(p.at)}${p.source === "direct" ? ` · paid directly by ${p.method}${p.reference ? `, ref ${p.reference}` : ""}` : ""}${p.refunded_paise ? ` · ${rupees(p.refunded_paise)} paid back` : ""}`,
+    el("span", { className: p.status === "paid" ? "tag open" : "tag", textContent: PAY[p.status] }),
+    p.receipt_number ? el("a", { href: `/my/receipt/?id=${p.id}`, target: "_blank", textContent: `Receipt ${p.receipt_number}` }) : null,
+    p.seat_status === "active" && !data.refunds.some((r) => r.payment_id === p.id && ["requested", "approved"].includes(r.status)) ? button("Ask for refund", () => ask(`Refund request for ${who(p)}`, [{ type: "note", label: "For a learner who asked by phone or WhatsApp. The owner still decides." }, { name: "reason", label: "Reason", required: true, maxLength: 300 }], "Open request",
+      async (v) => { await call("/api/do/ask_refund_for", { seat: p.seat_id, reason: v.reason }); return "Refund request opened."; })) : null)) : [line("No payments yet.")]));
+  const done = data.refunds.filter((r) => r.status !== "requested").reverse();
+  $("#refunds").replaceChildren(...(done.length ? done.map((r) => line(`${who(r)} · ${r.batch}${r.amount_paise ? ` · ${rupees(r.amount_paise)}` : ""}${r.refund_number ? ` · refund ${r.refund_number}` : ""}${r.reference ? ` · ref ${r.reference}` : ""}${r.decision_reason ? ` · ${r.decision_reason}` : ""}`,
+    el("span", { className: r.status === "processed" ? "tag open" : "tag", textContent: r.status === "processed" ? "paid back" : r.status !== "approved" ? r.status : r.source === "direct" ? "to pay by hand" : r.by_hand_ok ? "not sent" : r.with_razorpay ? "with Razorpay" : r.problem ? "trying again" : "being sent" }))) : [line("No refunds yet.")]));
+}
+$("#seller").onclick = () => ask("Receipt details", [{ type: "note", label: "Shown at the top of every new receipt. Receipts already issued do not change." }, { name: "name", label: "Business or person name", value: data.seller.name, required: true, maxLength: 120 }, { name: "address", label: "Address", value: data.seller.address, maxLength: 300 },
+  { name: "email", label: "Email", type: "email", value: data.seller.email, maxLength: 120 }, { name: "phone", label: "Phone", value: data.seller.phone, maxLength: 30 }], "Save", async (v) => { await call("/api/admin/seller", v); return "Receipt details saved."; });
+const addLearner = (b, course) => ask(`Add a learner to ${b.name}`, [{ type: "note", label: "For someone who paid you directly. They get a seat, a receipt and an email." },
+  { name: "name", label: "Full name", required: true, maxLength: 120 }, { name: "email", label: "Email", type: "email", required: true }, { name: "phone", label: "WhatsApp number", type: "tel", required: true, maxLength: 20 },
+  { name: "rupees", label: "Amount received in rupees", type: "number", min: 1, step: "0.01", value: (b.price_paise ?? course.price_paise) / 100, required: true }, { name: "method", label: "Paid by", options: [["upi", "UPI"], ["bank", "Bank transfer"], ["cash", "Cash"]] },
+  { name: "reference", label: "Payment reference (not needed for cash)", maxLength: 100 }, { name: "age", label: "They confirmed they are 18 or older", type: "checkbox", required: true }], "Add learner",
+  async (v) => { await call("/api/do/record_payment", { batch: b.id, email: v.email, name: v.name, phone: v.phone, paise: toPaise(v), method: v.method, reference: v.reference, age_confirmed: v.age === "on" }); return `${v.name} has a seat in ${b.name}.`; });
 
 function batchCard(b, owner) {
   const course = data.courses.find((c) => c.id === b.course_id), classes = data.sessions.filter((s) => s.batch_id === b.id), now = Date.now();
@@ -112,6 +170,7 @@ function batchCard(b, owner) {
       s.status === "scheduled" && new Date(s.ends_at) > now ? button("Change", () => changeClass(b, s)) : null))),
     el("div", { className: "line" },
       b.status === "draft" ? button("Open for sale", () => openBatch(b, course), "main") : null,
+      owner && ["open", "closed"].includes(b.status) && b.sold < b.seat_limit && classes.some((s) => s.status === "scheduled" && new Date(s.ends_at) > now) ? button("Add learner", () => addLearner(b, course)) : null,
       classes.length ? button("Copy", () => batchForm(b, classes)) : null,
       owner && b.status !== "cancelled" ? button("Set price", () => ask(`Price of ${b.name}`, [...priceFields(b.price_paise ?? course.price_paise), { type: "note", label: "This changes this batch only. People who already paid are not affected." }], "Save price",
         async (v) => { await call("/api/do/set_batch_price", { batch: b.id, paise: toPaise(v) }); return "Price saved."; })) : null,

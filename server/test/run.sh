@@ -12,8 +12,8 @@ export CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_DB="$DATABASE_URL" WRANGLER
 node_modules/.bin/wrangler dev --port "$PORT" --inspector-port 0 --var LOGIN_SECRET:test-secret --var SHOW_CODES:yes >"/tmp/$DB.log" 2>&1 & PID=$!
 export BASE="http://localhost:$PORT" MAIL_BASE="http://localhost:$((PORT + 1))" MAIL_PORT=$((PORT + 2))
 node_modules/.bin/wrangler dev --port "$((PORT + 1))" --inspector-port 0 --var LOGIN_SECRET:test-secret --var MAIL_USER:sender@x.test --var "MAIL_PASSWORD:abcd efgh" --var "MAIL_HOST:localhost:$MAIL_PORT" >"/tmp/$DB.mail.log" 2>&1 & PID2=$!
-export PAY_BASE="http://localhost:$((PORT + 3))" PAY_PORT=$((PORT + 4))
-node_modules/.bin/wrangler dev --port "$((PORT + 3))" --inspector-port 0 --var LOGIN_SECRET:test-secret --var RAZORPAY_KEY_ID:rzp_test_abc --var RAZORPAY_KEY_SECRET:key-secret --var RAZORPAY_WEBHOOK_SECRET:hook-secret --var "RAZORPAY_API:http://localhost:$PAY_PORT" >"/tmp/$DB.pay.log" 2>&1 & PID3=$!
+export PAY_BASE="http://localhost:$((PORT + 3))" PAY_PORT=$((PORT + 4)) PAY_MAIL_PORT=$((PORT + 5))
+node_modules/.bin/wrangler dev --port "$((PORT + 3))" --inspector-port 0 --test-scheduled --var MAIL_USER:sender@x.test --var MAIL_PASSWORD:abcd --var "MAIL_HOST:localhost:$PAY_MAIL_PORT" --var SHOW_CODES:yes --var SITE:https://site.test --var LOGIN_SECRET:test-secret --var RAZORPAY_KEY_ID:rzp_test_abc --var RAZORPAY_KEY_SECRET:key-secret --var RAZORPAY_WEBHOOK_SECRET:hook-secret --var "RAZORPAY_API:http://localhost:$PAY_PORT" >"/tmp/$DB.pay.log" 2>&1 & PID3=$!
 for _ in $(seq 60); do curl -fs "$BASE/api/health" >/dev/null 2>&1 && break; sleep 1; done
 curl -fs "$BASE/api/health" >/dev/null || { cat "/tmp/$DB.log"; exit 1; }
 for _ in $(seq 60); do curl -fs "$MAIL_BASE/api/health" >/dev/null 2>&1 && break; sleep 1; done

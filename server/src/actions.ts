@@ -11,5 +11,12 @@ export const actions: Record<string, string[]> = {
   request_refund: ["seat", "reason"],
   open_refund_for_review: ["payment"],
   decide_refund: ["refund", "approve", "amount", "reason"],
+  ask_refund_for: ["seat", "reason"],
+  withdraw_refund: ["refund"],
+  approve_batch_refunds: ["batch", "reason"],
+  retry_refund: ["refund"],
+  mark_refund_paid: ["refund", "reference"],
+  record_payment: ["batch", "email", "name", "phone", "paise", "method", "reference", "age_confirmed"],
+  give_seat: ["payment", "batch"],
   update_my_details: ["name", "phone", "zoom_email", "stage"],
 };

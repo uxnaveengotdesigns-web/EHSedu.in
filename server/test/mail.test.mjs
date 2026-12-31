@@ -1,28 +1,10 @@
 // The server on MAIL_BASE runs without SHOW_CODES and talks to the pretend mail server below.
 import assert from "node:assert/strict";
-import { createServer } from "node:net";
 import { test, before, after } from "node:test";
 
-const got = [];
-let refuseLogin = false;
-const server = createServer((s) => {
-  let buffer = "", inMessage = false; const mail = { said: [] };
-  s.on("error", () => {});
-  s.write("220 pretend\r\n");
-  s.on("data", (d) => {
-    buffer += d;
-    for (let end; (end = buffer.indexOf(inMessage ? "\r\n.\r\n" : "\r\n")) >= 0; ) {
-      const line = buffer.slice(0, end); buffer = buffer.slice(end + (inMessage ? 5 : 2));
-      if (inMessage) { mail.message = line; got.push(mail); inMessage = false; s.write("250 ok\r\n"); continue; }
-      mail.said.push(line);
-      if (line.startsWith("EHLO")) s.write("250-pretend\r\n250-SIZE 100\r\n250 AUTH PLAIN\r\n");
-      else if (line.startsWith("AUTH")) s.write(refuseLogin ? "535 no\r\n" : "235 ok\r\n");
-      else if (line === "DATA") { inMessage = true; s.write("354 go\r\n"); }
-      else if (line === "QUIT") s.end("221 bye\r\n");
-      else s.write("250 ok\r\n");
-    }
-  });
-});
+import { pretendMail } from "./pretend-mail.mjs";
+
+const { got, server, rules } = pretendMail();
 before(() => new Promise((r) => server.listen(Number(process.env.MAIL_PORT), r)));
 after(() => server.close());
 const post = (path, body) => fetch(process.env.MAIL_BASE + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -44,7 +26,7 @@ test("an address cannot smuggle in extra lines or people", async () => {
   assert.equal(got.length, before);
 });
 test("a refused mail login is reported, not hidden", async () => {
-  refuseLogin = true;
+  rules.refuseLogin = true;
   const r = await post("/api/login/start", { email: "other@s.test" });
   assert.deepEqual([r.status, await r.json()], [503, { error: "email_not_sent" }]);
 });

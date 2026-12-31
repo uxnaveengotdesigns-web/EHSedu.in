@@ -17,3 +17,5 @@ label.tick { display: flex; gap: 8px; align-items: center } label.tick input { w
 [role=alert] { color: #a30000; font-weight: 600; min-height: 24px; margin: 8px 0 } #said { color: #067a12; font-weight: 600; min-height: 24px }
 dialog { width: min(520px, calc(100vw - 24px)); border: 1px solid #767676; border-radius: 8px; padding: 20px } dialog::backdrop { background: #0008 } dialog h2 { margin-top: 0 }
 fieldset { border: 1px solid #ccc; border-radius: 6px; margin: 12px 0; padding: 4px 12px 12px } .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 0 12px }
+.receipt { max-width: 640px } .receipt table { width: 100%; border-collapse: collapse; margin: 16px 0 } .receipt th, .receipt td { text-align: left; vertical-align: top; padding: 8px 0; border-top: 1px solid #ddd; overflow-wrap: anywhere } .receipt th { width: 40%; padding-right: 16px; font-weight: 400; color: #555 } .receipt .total td, .receipt .total th { font-weight: 700; color: #111 }
+@media print { .no-print { display: none !important } main { padding: 0 } }

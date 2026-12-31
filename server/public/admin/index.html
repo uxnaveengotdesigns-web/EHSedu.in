@@ -17,14 +17,17 @@
   </section>
   <section id="admin" hidden>
     <p id="said" role="status"></p>
+    <section id="todo" hidden><h2>Needs a decision</h2><div id="decisions"></div></section>
     <div class="line"><h2>Courses</h2><button id="add-course">Add course</button></div>
     <div id="courses"></div>
     <div class="line"><h2>Batches</h2><button id="add-batch" class="main">Add batch</button></div>
     <p class="quiet">All times are India time.</p>
     <div id="batches"></div>
-    <h2>Payments</h2>
-    <p class="quiet">The latest 50. "Needs review" means money came in but no seat was given.</p>
+    <div class="line"><h2>Payments</h2><a id="csv" href="/api/admin/payments.csv" hidden>Download for the accountant</a> <button id="seller" hidden>Receipt details</button></div>
+    <p class="quiet" id="pay-mode"></p>
     <ul id="payments" class="classes"></ul>
+    <h2>Refunds</h2>
+    <ul id="refunds" class="classes"></ul>
   </section>
   <noscript>This page needs JavaScript.</noscript>
 </main>

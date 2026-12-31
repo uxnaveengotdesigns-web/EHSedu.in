@@ -50,7 +50,7 @@ test("visitors see the batch with 50 seats and no private details", async () => 
   assert.ok(!("meeting_ref" in b));
 });
 test("the waiting list is closed while seats are free", async () => {
-  const r = await post("/api/waitlist", { course, email: "w@s.test", name: "W", phone: "9" });
+  const r = await post("/api/waitlist", { course, email: "w@s.test", name: "W", phone: "9876543210" });
   assert.deepEqual([r.status, await r.json()], [400, { error: "seats_available" }]);
 });
 test("server-only work cannot be asked for", async () => {
@@ -77,7 +77,7 @@ test("staff see the admin data, learners do not", async () => {
   const data = await (await get(coordinator)).json();
   assert.equal(data.me.role, "coordinator");
   const b = data.batches.find((x) => x.id === batch);
-  assert.deepEqual([b.sold, b.seat_limit, data.sessions.length], [0, 50, 1]);
+  assert.deepEqual([b.sold, b.seat_limit, data.sessions.filter((s) => s.batch_id === batch).length], [0, 50, 1]);
   assert.ok(Array.isArray(data.payments));
 });
 test("a batch is made with its classes, and a clash names the other class", async () => {

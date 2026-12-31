@@ -11,8 +11,11 @@ Neon holds the database. Cloudflare Workers runs the server.
 
 - **Admin screens:** plain pages for courses, prices, batches, classes and the latest payments.
 - **Checkout:** `/join/` lists open batches and takes payment through Razorpay.
+- **Learners:** `/my/` shows their seats, classes, receipts and refund requests.
+- **Money:** receipts, direct payments (UPI, bank, cash), refund approval, refunds sent through Razorpay or by hand, and a file for the accountant.
+- **Emails:** queued by the database, sent right after a change and again every hour. All wording is in `server/src/emails.ts`.
 
-Online at https://ehsedu-in.ehsexpertzone.workers.dev. Payments stay off until the Razorpay keys are set. Queued messages, such as "seat confirmed", are saved but not emailed yet.
+Online at https://ehsedu-in.ehsexpertzone.workers.dev. Payments stay off until the Razorpay keys are set. Letter emails wait until letters are built.
 
 | Folder | What is inside |
 | --- | --- |
@@ -26,6 +29,9 @@ Online at https://ehsedu-in.ehsexpertzone.workers.dev. Payments stay off until t
 
 - Seats, money, refunds and letters change only through the database functions.
 - The server connects as the database owner, then drops to `visitor` or `member` for each request. Use the `server` role only for work no browser should do.
+- Only the owner approves refunds, records direct payments and marks refunds as paid.
+- A Razorpay refund can be paid by hand only after Razorpay clearly refused it. "No answer" is not a refusal.
+- Receipts are not GST tax invoices. If the business registers for GST, build proper tax invoices first.
 - `confirm_payment` must be called only after Razorpay's signature is checked.
 - A seat is given only after Razorpay itself confirms the money, never on the word of the browser.
 - Before real sales, add a bot check to checkout: a script could hold every seat for 10 minutes at a time.
@@ -56,7 +62,7 @@ That command also hands these to the site if they are saved as build secrets: `L
 
 ## Razorpay
 
-Webhook address: `/api/razorpay`. Events: `payment.authorized`, `payment.captured`, `payment.failed`.
+Webhook address: `/api/razorpay`. Events: `payment.authorized`, `payment.captured`, `payment.failed`, `refund.processed`, `refund.failed`.
 `rzp_test_` keys move no real money. `/api/health` shows `payments` as `off`, `test` or `live`.
 
 ## Make the first owner
@@ -71,6 +77,6 @@ The person logs in once with their email. Then run this in Neon's SQL editor:
 - [x] B. Database: on Neon as `ehs-dev` (Singapore, database `ehs`)
 - [x] C. Login and roles: staff login works online with emailed codes
 - [x] D. Admin: online, first batch saved
-- [ ] E. Checkout and payments: built and tested, waiting for Razorpay test keys
-- [ ] F. Classes, letters and refunds
+- [ ] E. Checkout, receipts and refunds: built and tested, waiting for Razorpay test keys
+- [ ] F. Attendance, letters and Zoom details
 - [ ] G. Full rehearsal

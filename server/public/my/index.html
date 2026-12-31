@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My courses | EHS Expert Zone</title>
+<link rel="stylesheet" href="/plain.css">
+<script type="module" src="/my/my.js"></script>
+</head>
+<body>
+<header hidden><strong>EHS Expert Zone</strong><span id="who"></span><button id="out">Log out</button></header>
+<main>
+  <section id="login" hidden>
+    <h1>Log in</h1>
+    <p>Use the email address you booked with. We will send you a code.</p>
+    <form id="ask-code"><label>Email<input name="email" type="email" autocomplete="email" required></label><button class="main">Send code</button></form>
+    <form id="give-code" hidden><p id="sent-to"></p><label>6-digit code<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label><button class="main">Log in</button> <button type="button" id="again">Use another email</button></form>
+    <p role="alert" id="login-problem"></p>
+  </section>
+  <section id="mine" hidden>
+    <h1>My courses</h1>
+    <p id="said" role="status"></p>
+    <div id="courses"></div>
+    <p><a href="/join/">See open batches</a></p>
+  </section>
+  <noscript>This page needs JavaScript.</noscript>
+</main>
+<dialog><form method="dialog"><h2>Cancel and ask for a refund</h2>
+  <p>The team reviews every request. You keep your seat until they decide. If they approve it, your seat closes.</p>
+  <label>Why do you want to cancel?<input name="reason" required maxlength="300"></label>
+  <p role="alert"></p><button class="main" id="send">Send request</button> <button type="button" id="close">Keep my seat</button></form></dialog>
+</body>
+</html>

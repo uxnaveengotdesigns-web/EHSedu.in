@@ -1,11 +1,11 @@
 import type { Client } from "pg";
 import { actions } from "./actions";
 import { withDb, type Who } from "./db";
-import { sendLoginCode, type Mail } from "./mail";
-import { collected, newOrder, payMode, signedWith, type Pay } from "./pay";
+import { sendLoginCode } from "./mail";
+import { newOrder, payMode, signedWith } from "./pay";
+import { afterwards, hourly, settle, type Work } from "./work";
 
-interface Env extends Mail, Pay {
-  DB: Hyperdrive;
+interface Env extends Work {
   LOGIN_SECRET: string;
   /** Local testing only: returns the login code instead of emailing it. */
   SHOW_CODES?: string;
@@ -83,16 +83,14 @@ function phoneNumber(typed: string) {
   throw new Refused(400, "check_phone");
 }
 
-/** Gives the seat once Razorpay itself says the money is in. Safe to call twice: the buyer's page and Razorpay both do. */
-async function settle(env: Env, order: string, payment: string, event: string) {
-  const db = env.DB.connectionString;
-  const ours = await withDb(db, { role: "server" }, async (c) => (await c.query("select 1 from public.payments where gateway_order_id = $1", [order])).rowCount);
-  if (!ours) return "not_ours";
-  const paid = await collected(env, payment);
-  if (!paid || paid.order_id !== order) return "waiting";
-  return withDb(db, { role: "server" }, async (c) =>
-    (await c.query("select result from public.confirm_payment($1, $2, $3, $4, $5)", [event, order, paid.id, paid.amount, paid.method])).rows[0].result as string);
+/** One address that can really receive mail. */
+function emailAddress(typed: string) {
+  if (!/^[^\s<>",;:\\@]+@[^\s<>",;:\\@]+\.[^\s<>",;:\\@.]{2,}$/.test(typed)) throw new Refused(400, "bad_email");
+  return typed.toLowerCase();
 }
+
+/** One line of a spreadsheet file. A cell that starts like a formula is made plain text. */
+const csvLine = (cells: unknown[]) => cells.map((c) => `"${String(c ?? "").replace(/^[=+\-@\t\r]/, "'$&").replaceAll('"', '""')}"`).join(",");
 
 async function handle(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
@@ -115,12 +113,12 @@ async function handle(request: Request, env: Env): Promise<Response> {
   if (route === "POST /api/waitlist") {
     const b = await readBody(request, url);
     const place = await withDb(db, { role: "server" }, async (c) =>
-      (await c.query("select public.join_waitlist($1, $2, $3, $4) as place", [text(b, "course", 36), text(b, "email"), text(b, "name", 120), text(b, "phone", 20)])).rows[0].place);
+      (await c.query("select public.join_waitlist($1, $2, $3, $4) as place", [text(b, "course", 36), emailAddress(text(b, "email")), text(b, "name", 120), phoneNumber(text(b, "phone", 20))])).rows[0].place);
     return json({ place });
   }
   if (route === "POST /api/checkout") {
     const b = await readBody(request, url);
-    const [batch, email, name, phone] = [text(b, "batch", 36), text(b, "email"), text(b, "name", 120), phoneNumber(text(b, "phone", 20))];
+    const [batch, email, name, phone] = [text(b, "batch", 36), emailAddress(text(b, "email")), text(b, "name", 120), phoneNumber(text(b, "phone", 20))];
     if (payMode(env) === "off") throw new Refused(503, "payments_not_set_up");
     const held = await withDb(db, { role: "server" }, async (c) => {
       const shown = await c.query("select 1 from public.batches b join public.courses c on c.id = b.course_id where b.id = $1 and c.published", [batch]);
@@ -153,7 +151,16 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const raw = await request.text();
     if (!env.RAZORPAY_WEBHOOK_SECRET || payMode(env) === "off") throw new Refused(503, "payments_not_set_up");
     if (!(await signedWith(env.RAZORPAY_WEBHOOK_SECRET, raw, request.headers.get("x-razorpay-signature") ?? ""))) throw new Refused(400, "payment_not_genuine");
-    const event = JSON.parse(raw) as { event: string; payload?: { payment?: { entity?: { id: string; order_id: string | null } } } };
+    const event = JSON.parse(raw) as { event: string; payload?: {
+      payment?: { entity?: { id: string; order_id: string | null } }; refund?: { entity?: { id: string; notes?: { refund?: string; attempt?: string } } } } };
+    if (event.event === "refund.processed" || event.event === "refund.failed") {
+      const refund = event.payload?.refund?.entity;
+      if (!refund) return json({ result: "ignored" });
+      const { refund: ours = "", attempt = "" } = refund.notes ?? {};
+      const known = await withDb(db, { role: "server" }, async (c) => (await c.query("select public.refund_news($1, $2, $3, $4) as known",
+        [refund.id, /^[0-9a-f-]{36}$/.test(ours) ? ours : null, /^\d{1,6}$/.test(attempt) ? attempt : null, event.event === "refund.processed"])).rows[0].known);
+      return json({ result: known ? "noted" : "ignored" });
+    }
     const paid = event.payload?.payment?.entity;
     if (!paid?.order_id) return json({ result: "ignored" });
     if (event.event === "payment.failed") {
@@ -198,6 +205,53 @@ async function handle(request: Request, env: Env): Promise<Response> {
       seats: (await c.query("select id, batch_id, status, price_paise from public.seats where profile_id = $1 order by created_at", [who.id])).rows,
     })));
   }
+  if (route === "GET /api/my") {
+    // Staff can see everyone, so this asks for one person's records by name.
+    const who = await whoIs(request, env);
+    return json(await withDb(db, who, async (c) => {
+      const rows = async (sql: string) => (await c.query(sql, [who.id])).rows;
+      return {
+        profile: (await rows("select email, full_name, role from public.profiles where id = $1"))[0],
+        payments: await rows(`select p.id, p.amount_paise, p.status, p.paid_at, p.receipt_number, p.receipt, s.id as seat_id, s.status as seat_status, p.batch_id
+          from public.payments p left join public.seats s on s.id = p.seat_id where p.profile_id = $1 and p.status in ('paid', 'needs_review') order by p.paid_at desc`),
+        refunds: await rows(`select r.id, r.payment_id, r.status, r.reason, r.amount_paise, r.decision_reason, r.processed_at
+          from public.refunds r join public.payments p on p.id = r.payment_id where p.profile_id = $1 and r.status <> 'withdrawn' order by r.created_at desc`),
+        classes: await rows(`select x.batch_id, x.number, x.starts_at, x.ends_at, x.status from public.sessions x
+          where x.batch_id in (select batch_id from public.seats where profile_id = $1 and status = 'active') order by x.starts_at`),
+      };
+    }));
+  }
+  if (route === "GET /api/receipt") {
+    const who = await whoIs(request, env);
+    return json(await withDb(db, who, async (c) => {
+      const found = (await c.query("select id, amount_paise, method, source, reference, gateway_payment_id, paid_at, receipt_number, receipt from public.payments where id = $1 and receipt_number is not null", [url.searchParams.get("id")])).rows[0];
+      if (!found) throw new Refused(404, "not_found");
+      found.refunds = (await c.query("select refund_number, amount_paise, processed_at from public.refunds where payment_id = $1 and status = 'processed' order by refund_number", [found.id])).rows;
+      return found;
+    }));
+  }
+  if (route === "GET /api/admin/payments.csv") {
+    const who = await whoIs(request, env);
+    const rows = await withDb(db, who, async (c) => {
+      if ((await c.query("select role from public.profiles where id = $1", [who.id])).rows[0]?.role !== "owner") throw new Refused(403, "not_allowed");
+      return (await c.query({ rowMode: "array", text: `select * from (
+        select to_char(p.paid_at at time zone 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI') as at, 'Payment', p.receipt_number::text, coalesce(p.receipt ->> 'name', f.full_name), f.email, b.name, p.source, p.method, coalesce(p.reference, p.gateway_payment_id), (p.amount_paise / 100.0)::numeric(12,2)::text, p.status
+          from public.payments p join public.profiles f on f.id = p.profile_id join public.batches b on b.id = p.batch_id where p.status in ('paid', 'needs_review')
+        union all select to_char(r.processed_at at time zone 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI'), 'Refund', r.refund_number::text, coalesce(p.receipt ->> 'name', f.full_name), f.email, b.name, p.source, p.method, coalesce(r.reference, r.gateway_refund_id), (r.amount_paise / 100.0)::numeric(12,2)::text, 'paid back'
+          from public.refunds r join public.payments p on p.id = r.payment_id join public.profiles f on f.id = p.profile_id join public.batches b on b.id = p.batch_id where r.status = 'processed'
+      ) x order by at` })).rows as unknown[][];
+    });
+    const head = ["Date (India)", "Type", "Receipt or refund no.", "Name", "Email", "Batch", "Paid through", "Method", "Reference", "Rupees", "Status"];
+    return new Response("\ufeff" + [head, ...rows].map(csvLine).join("\r\n"), { headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="ehs-payments.csv"', "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+  }
+  if (route === "POST /api/admin/seller") {
+    const who = await whoIs(request, env);
+    const b = await readBody(request, url);
+    const part = (name: string) => (typeof b[name] === "string" ? (b[name] as string).trim().slice(0, 300) : "");
+    const done = await withDb(db, who, async (c) => (await c.query("update public.seller set name = $1, address = $2, email = $3, phone = $4", [text(b, "name", 120), part("address"), part("email"), part("phone")])).rowCount);
+    if (!done) throw new Refused(403, "not_allowed");
+    return json({ ok: true });
+  }
   if (route === "GET /api/admin") {
     const who = await whoIs(request, env);
     return json(await withDb(db, who, async (c) => {
@@ -213,8 +267,23 @@ async function handle(request: Request, env: Env): Promise<Response> {
           (select min(s.starts_at) from public.sessions s where s.batch_id = b.id) as first_class
           from public.batches b order by first_class desc nulls first`),
         sessions: await rows("select id, batch_id, number, starts_at, ends_at, meeting_ref, status from public.sessions order by starts_at"),
-        payments: await rows(`select p.id, f.full_name, f.email, b.name as batch, p.amount_paise, p.status, p.review_reason, p.receipt_number, coalesce(p.paid_at, p.created_at) as at
-          from public.payments p join public.profiles f on f.id = p.profile_id join public.batches b on b.id = p.batch_id order by p.created_at desc limit 50`),
+        payments: await rows(`select p.id, p.batch_id, p.seat_id, f.full_name, f.email, b.name as batch, p.amount_paise, p.status, p.review_reason, p.receipt_number, p.source, p.method, p.reference,
+          coalesce(p.paid_at, p.created_at) as at, s.status as seat_status,
+          (select coalesce(sum(r.amount_paise), 0)::int from public.refunds r where r.payment_id = p.id and r.status = 'processed') as refunded_paise,
+          exists (select 1 from public.refunds r where r.payment_id = p.id and r.status in ('requested', 'approved', 'processed')) as has_refund
+          from public.payments p join public.profiles f on f.id = p.profile_id join public.batches b on b.id = p.batch_id left join public.seats s on s.id = p.seat_id
+          order by (p.status = 'needs_review' and not exists (select 1 from public.refunds r where r.payment_id = p.id and r.status in ('requested', 'approved', 'processed'))) desc, p.created_at desc limit 100`),
+        refunds: await rows(`select r.id, r.status, r.reason, r.amount_paise, r.problem, r.by_hand_ok, r.gateway_refund_id is not null as with_razorpay, r.refund_number, r.reference, r.decision_reason, r.created_at, r.processed_at,
+          p.id as payment_id, p.batch_id, p.amount_paise as paid_paise, p.source, p.method, p.paid_at, f.full_name, f.email, f.phone, b.name as batch,
+          (select coalesce(sum(x.amount_paise), 0)::int from public.refunds x where x.payment_id = p.id and x.status in ('approved', 'processed') and x.id <> r.id) as already_paise,
+          (select count(*)::int from public.sessions s where s.batch_id = p.batch_id and s.ends_at <= now()) as classes_held,
+          (select count(*)::int from public.sessions s where s.batch_id = p.batch_id) as classes_total,
+          (select count(*)::int from public.attendance a where a.seat_id = p.seat_id and a.counted) as attended
+          from public.refunds r join public.payments p on p.id = r.payment_id join public.profiles f on f.id = p.profile_id join public.batches b on b.id = p.batch_id
+          where r.status in ('requested', 'approved') or r.created_at > now() - interval '60 days' order by r.created_at limit 300`),
+        seller: (await c.query("select name, address, email, phone from public.seller")).rows[0],
+        emails_failed: (await c.query("select count(*)::int as n from public.messages where status = 'failed'")).rows[0].n,
+        pay_mode: payMode(env),
       };
     }));
   }
@@ -246,6 +315,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const who = await whoIs(request, env);
     const b = await readBody(request, url);
     const inputs = actions[action]!;
+    if (action === "record_payment") { b.email = emailAddress(text(b, "email")); b.phone = phoneNumber(text(b, "phone", 20)); }
     const call = `select public.${action}(${inputs.map((_, i) => `$${i + 1}`).join(", ")}) as result`;
     const result = await withDb(db, who, async (c) => (await c.query(call, inputs.map((name) => asInput(b[name])))).rows[0].result);
     return json({ result: result === "" ? null : result });
@@ -254,9 +324,12 @@ async function handle(request: Request, env: Env): Promise<Response> {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     try {
-      return await handle(request, env);
+      const reply = await handle(request, env);
+      // Whatever just changed may have queued an email or a refund. Send it now, without making the person wait.
+      if (request.method === "POST" && reply.ok && !/^\/api\/log(in|out)/.test(new URL(request.url).pathname)) ctx.waitUntil(afterwards(env));
+      return reply;
     } catch (error) {
       if (error instanceof Refused) return json({ error: error.message }, error.status);
       const { code, message, detail } = error as { code?: string; message: string; detail?: string };
@@ -269,6 +342,6 @@ export default {
     }
   },
   async scheduled(_event, env) {
-    await withDb(env.DB.connectionString, { role: "server" }, (c) => c.query("select public.scheduled_jobs()"));
+    await hourly(env);
   },
 } satisfies ExportedHandler<Env>;

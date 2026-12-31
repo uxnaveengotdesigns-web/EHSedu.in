@@ -162,6 +162,92 @@ select t.ok(public.cancel_batch(t.batch('B2'), 'Mentor ill') = 1, 'cancelling a 
 select t.ok((select count(*) = 1 from public.refunds where reason like 'Batch cancelled%'), 'and opens a refund for each');
 reset role;
 
+\echo '--- receipts, direct payments and refunds to the end'
+create function t.refund(mail text) returns uuid language sql security definer as
+$$ select r.id from public.refunds r join public.payments p on p.id = r.payment_id join public.profiles f on f.id = p.profile_id where f.email = mail order by r.created_at desc limit 1 $$;
+create function t.rf(mail text) returns public.refunds language sql security definer as $$ select r from public.refunds r where r.id = t.refund(mail) $$;
+create function t.pay(mail text) returns uuid language sql security definer as
+$$ select p.id from public.payments p join public.profiles f on f.id = p.profile_id where f.email = mail order by p.created_at desc limit 1 $$;
+create function t.add(mail text, ref text, how text default 'upi') returns uuid language sql as $$ select public.record_payment(t.batch('M1'), mail, 'Direct ' || mail, '9000000000', 49900, how, ref, true) $$;
+grant execute on all functions in schema t to member;
+select t.ok((select receipt ->> 'course' = 'Zero to EHS Professional' and receipt ->> 'batch' = 'B1' and receipt #>> '{seller,name}' = 'EHS Expert Zone' from public.payments where receipt_number = 1), 'a receipt keeps its own copy of the details');
+select t.login('coord@x.test'); set role member;
+select t.fails($$select t.add('d1@x.test', 'R1')$$, 'owner_only', 'the coordinator cannot record money');
+update public.seller set name = 'Hacked';
+select t.ok((select name = 'EHS Expert Zone' from public.seller), 'the coordinator cannot change who receipts are from');
+reset role; select t.login('owner@x.test'); set role member;
+select t.fails($$select t.add('d1@x.test', 'R1')$$, 'batch_not_open', 'a draft batch takes no payment');
+select public.open_batch(t.batch('M1')) \g /dev/null
+select t.fails($$select t.add('d1@x.test', ' ')$$, 'reference_needed', 'a UPI payment needs its reference');
+select t.ok(t.add('d1@x.test', 'R1') is not null, 'the owner records a direct payment');
+select t.fails($$select t.add('d2@x.test', 'R1')$$, 'reference_used', 'one bank reference cannot pay twice');
+select t.fails($$select t.add('d1@x.test', 'R2')$$, 'already_has_seat', 'and one person gets one seat');
+select t.ok(t.add('d2@x.test', '', 'cash') is not null, 'cash needs no reference');
+update public.seller set name = 'New Name';
+reset role;
+select t.ok((select receipt #>> '{seller,name}' = 'EHS Expert Zone' from public.payments where id = t.pay('d1@x.test')), 'old receipts never change');
+select t.login('d1@x.test'); set role member;
+select public.request_refund(t.seat('M1','d1@x.test'), 'Changed my mind') \g /dev/null
+select t.fails($$select public.request_refund(t.seat('M1','d1@x.test'), 'again')$$, 'already_requested', 'one request at a time');
+reset role; select t.login('d2@x.test'); set role member;
+select t.fails(format('select public.withdraw_refund(%L)', t.refund('d1@x.test')), 'already_decided', 'nobody can withdraw another person''s request');
+reset role; select t.login('d1@x.test'); set role member;
+select public.withdraw_refund(t.refund('d1@x.test')) \g /dev/null
+select t.ok((select count(*) = 1 from public.seats where status = 'active'), 'withdrawing keeps the seat');
+reset role; select t.login('coord@x.test'); set role member;
+select public.ask_refund_for(t.seat('M1','d1@x.test'), 'Asked on WhatsApp') \g /dev/null
+reset role; select t.login('owner@x.test'); set role member;
+select public.decide_refund(t.refund('d1@x.test'), true, 20000, 'Half used') \g /dev/null
+select t.fails(format('select public.mark_refund_paid(%L, %L)', t.refund('d1@x.test'), ''), 'reference_needed', 'paying back needs a reference');
+select public.mark_refund_paid(t.refund('d1@x.test'), 'UTR9') \g /dev/null
+select t.fails(format('select public.mark_refund_paid(%L, %L)', t.refund('d1@x.test'), 'UTR9'), 'cannot_mark_paid', 'and happens once');
+select t.ok((select status = 'processed' and refund_number = 1 and amount_paise = 20000 from t.rf('d1@x.test')), 'a direct refund is finished with its own number');
+
+reset role; select t.login(null);
+update public.batches set public_from = null where name = 'M1';
+select t.ok(t.buy('M1', 'g1@x.test') = 'paid', 'a Razorpay buyer joins');
+select t.login('coord@x.test'); set role member; select public.ask_refund_for(t.seat('M1','g1@x.test'), 'Ill') \g /dev/null
+reset role; select t.login('owner@x.test'); set role member; select public.decide_refund(t.refund('g1@x.test'), true, 49900, 'Ill') \g /dev/null
+select t.fails(format('select public.mark_refund_paid(%L, %L)', t.refund('g1@x.test'), 'x'), 'cannot_mark_paid', 'a Razorpay refund on its way cannot also be paid by hand');
+select t.fails(format('select public.refund_news(%L, %L, 1, true)', 'rfnd_x', t.refund('g1@x.test')), '42501', 'only the server hears from Razorpay');
+reset role;
+select public.refund_problem(t.refund('g1@x.test'), 1, 'No answer', false) \g /dev/null
+select t.ok((select not by_hand_ok and attempt = 1 from t.rf('g1@x.test')), 'no answer is not a no: paying by hand stays blocked');
+select public.refund_started(t.refund('g1@x.test'), 1, 'rfnd_1') \g /dev/null
+select t.ok(public.refund_news('rfnd_1', null, null, false), 'Razorpay reports a failure');
+select t.ok((select by_hand_ok and attempt = 2 and gateway_refund_id is null from t.rf('g1@x.test')), 'then the owner may retry or pay by hand');
+select t.ok(not public.refund_news('rfnd_1', t.refund('g1@x.test'), 1, true), 'late news about the old try is ignored');
+select t.login('owner@x.test'); set role member; select public.retry_refund(t.refund('g1@x.test')) \g /dev/null
+select t.fails(format('select public.mark_refund_paid(%L, %L)', t.refund('g1@x.test'), 'x'), 'cannot_mark_paid', 'after a retry, by hand is blocked again');
+reset role;
+select t.ok(public.refund_news('rfnd_2', t.refund('g1@x.test'), 2, true) and not public.refund_news('rfnd_2', t.refund('g1@x.test'), 2, true), 'the second try works, and is counted once');
+select t.ok((select status = 'processed' and refund_number = 2 from t.rf('g1@x.test')), 'refund numbers have no gaps');
+
+select t.login('owner@x.test'); set role member;
+select t.ok(public.give_seat(t.pay('late@x.test'), t.batch('M1')) is not null, 'a late payment moves to the next batch');
+select t.fails(format('select public.give_seat(%L, %L)', t.pay('late@x.test'), t.batch('M1')), 'already_has_seat', 'once');
+select public.open_refund_for_review(t.pay('b@x.test')) \g /dev/null
+select t.fails(format('select public.open_refund_for_review(%L)', t.pay('b@x.test')), 'already_requested', 'a payment in review is refunded once');
+select t.fails(format('select public.give_seat(%L, %L)', t.pay('b@x.test'), t.batch('M1')), 'not_in_review', 'and cannot get a seat as well');
+select t.fails($$select public.approve_batch_refunds(t.batch('M1'), 'x')$$, 'batch_not_cancelled', 'refunding everyone needs a cancelled batch');
+select t.ok(public.cancel_batch(t.batch('M1'), 'Not enough people') = 2, 'the batch is cancelled');
+select t.ok(public.approve_batch_refunds(t.batch('M1'), 'Batch cancelled') = 2, 'and everyone is approved in one go');
+select t.ok((select amount_paise = 49900 and status = 'approved' from t.rf('d2@x.test')), 'in full');
+reset role; select t.login(null);
+select t.ok((select count(*) = 0 from (select receipt_number - row_number() over (order by receipt_number) as gap from public.payments where receipt_number is not null) x where gap <> 0), 'receipt numbers have no gaps');
+
+\echo '--- emails'
+create table t.mail as select * from public.claim_messages(5000);
+select t.ok((select count(*) = 0 from public.claim_messages(5000)), 'an email is taken by one run only');
+select t.ok((select count(*) = 0 from t.mail where template in ('completion_letter', 'letter_withheld')), 'letters wait until they are built');
+select t.ok((select facts ->> 'receipt_number' is not null and jsonb_array_length(facts -> 'classes') = 3 from t.mail where template = 'seat_confirmed' and email = 'a@x.test'), 'a confirmation knows the receipt and classes');
+select t.ok((select facts ->> 'refund_number' = '1' and facts ->> 'refund_direct' = 'true' from t.mail where template = 'refund_paid' and email = 'd1@x.test'), 'a refund email knows the refund');
+select public.finish_message((select min(id) from t.mail), false), public.finish_message((select max(id) from t.mail), true) \g /dev/null
+select t.ok((select status = 'queued' and send_after > now() from public.messages where id = (select min(id) from t.mail)), 'a failed email waits and tries again');
+update public.messages set attempts = 5, status = 'sending' where id = (select min(id) from t.mail);
+select public.finish_message((select min(id) from t.mail), false) \g /dev/null
+select t.ok((select status = 'failed' from public.messages where id = (select min(id) from t.mail)), 'and stops after five tries');
+
 \echo '--- privacy'
 select t.login('a@x.test'); set role member;
 select t.ok((select count(*) = 1 from public.payments) and (select count(*) = 1 from public.seats) and (select count(*) = 1 from public.profiles), 'a learner sees only their own records');
@@ -171,6 +257,8 @@ select t.fails($$update public.profiles set role = 'owner'$$, '42501', 'a learne
 select t.fails($$insert into public.seats (batch_id, profile_id, price_paise) values (t.batch('B1'), gen_random_uuid(), 1)$$, '42501', 'a seat cannot be added by hand');
 select t.fails($$select * from public.confirm_payment('x','x','x',1,'x')$$, '42501', 'a browser cannot confirm a payment');
 select t.fails($$select * from public.start_checkout(t.batch('B1'),'x@x.test','x','1',true)$$, '42501', 'checkout runs only on the server');
+select t.fails($$select * from public.claim_messages(1)$$, '42501', 'a browser cannot read outgoing emails');
+select t.ok((select count(*) = 0 from public.seller), 'learners read seller details only on their receipt');
 select t.fails($$select public.finish_login('owner@x.test','x','x')$$, '42501', 'login runs only on the server');
 select t.fails($$select * from private.login_sessions$$, '42501', 'nobody can read login sessions');
 reset role; select t.login('owner@x.test'); set role member;
