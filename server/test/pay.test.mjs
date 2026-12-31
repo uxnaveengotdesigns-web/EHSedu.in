@@ -266,6 +266,47 @@ test("one refused address does not stop the other emails", async () => {
   const state = async () => (await db.query("select m.status, m.attempts from messages m join profiles p on p.id = m.profile_id where p.email = 'r9@p.test'")).rows[0];
   await until("put back in the queue", async () => (await state()).status === "queued" && (await state()).attempts === 1);
 });
+test("a whole class: link, reminder, attendance, letters", async () => {
+  const b2 = (await db.query("insert into batches (course_id, name, enrol_closes_at, status) values ($1, 'L1', now() + interval '1 day', 'open') returning id", [course])).rows[0].id;
+  const cls = (await db.query("insert into sessions (batch_id, number, starts_at, ends_at) values ($1, 1, now() + interval '65 minutes', now() + interval '245 minutes') returning id", [b2])).rows[0].id;
+  const add = async (n) => { assert.equal((await act("record_payment", { batch: b2, email: `l${n}@p.test`, name: `Learner ${n}`, phone: "9876543210", paise: 49900, method: "cash", reference: "", age_confirmed: true }, boss))[0], 200); return login(`l${n}@p.test`); };
+  const [one, two, three] = [await add(1), await add(2), await add(3)];
+  assert.deepEqual(await act("set_meeting", { session: cls, link: "https://us05web.zoom.us/j/77?pwd=q", later: true }, helper), [200, { result: 1 }]);
+  await fetch(PAY_BASE + "/cdn-cgi/handler/scheduled");
+  const reminder = await mailed("l1@p.test", "Your class starts at");
+  assert.match(reminder.text, /set your name to: Learner 1 \d{4}/);
+  assert.doesNotMatch(reminder.text, /zoom\.us/);
+  const [, before] = await get("/api/my", one);
+  assert.ok(!JSON.stringify(before).includes("zoom.us") && before.classes.find((c) => c.id === cls).has_link);
+  assert.deepEqual(await act("join_class", { session: cls }, one), [400, { error: "too_early" }]);
+  await db.query("update sessions set starts_at = now() + interval '10 minutes' where id = $1", [cls]);
+  assert.deepEqual(await act("join_class", { session: cls }, one), [200, { result: "https://us05web.zoom.us/j/77?pwd=q" }]);
+  assert.deepEqual(await act("join_class", { session: cls }, await login("a@p.test")), [400, { error: "class_not_found" }]);
+  await db.query("update sessions set starts_at = now() - interval '300 minutes', ends_at = now() - interval '130 minutes' where id = $1", [cls]);
+  await fetch(PAY_BASE + "/cdn-cgi/handler/scheduled");
+  await mailed("boss@p.test", "Add attendance: Pay, L1, class 1");
+
+  assert.equal((await get(`/api/admin/batch?id=${b2}`, one))[0], 403);
+  const [, x] = await get(`/api/admin/batch?id=${b2}`, helper), seat = (n) => x.learners.find((l) => l.email === `l${n}@p.test`).seat;
+  assert.deepEqual(await act("save_attendance", { session: cls, rows: [{ seat: seat(1), minutes: 170 }, { seat: seat(2), minutes: 60 }] }, helper), [200, { result: { present: 1, locked: 0 } }]);
+  assert.equal((await act("prepare_letters_now", { batch: b2 }, helper))[1].result, 3);
+  assert.deepEqual(await act("decide_letter", { seat: seat(1), send: true }, helper), [400, { error: "signatory_missing" }]);
+  await post("/api/admin/seller", { name: "EHS Expert Zone", signatory: "K. Natrajan", signatory_title: "Mentor" }, boss);
+  assert.equal((await act("set_letter_name", { seat: seat(1), name: "Learner One" }, one))[0], 200);
+  assert.deepEqual(await act("send_full_letters", { batch: b2 }, helper), [200, { result: 1 }]);
+  assert.match((await mailed("l1@p.test", "Your completion letter")).text, new RegExp(`my/letter/\\?id=${seat(1)}[\\s\\S]*Learner One`));
+  await until("letter marked as sent", async () => (await db.query("select sent_at from letters where seat_id = $1", [seat(1)])).rows[0].sent_at);
+  const [, letter] = await get(`/api/letter?id=${seat(1)}`, one);
+  assert.deepEqual([letter.letter.name, letter.letter.attended, letter.letter.total, letter.letter.seller.signatory], ["Learner One", 1, 1, "K. Natrajan"]);
+  assert.equal((await get(`/api/letter?id=${seat(1)}`, two))[0], 404);
+  assert.equal((await act("decide_letter", { seat: seat(2), send: false, reason: "Left early" }, helper))[0], 200);
+  assert.match((await mailed("l2@p.test", "About your completion letter")).text, /Reason: Left early/);
+  assert.equal((await act("save_attendance", { session: cls, rows: [{ seat: seat(1), minutes: 170 }, { seat: seat(2), minutes: 165 }, { seat: seat(3), minutes: 0 }], reason: "Second device" }, helper))[0], 200);
+  assert.equal((await act("decide_letter", { seat: seat(2), send: true, reason: "secret staff note" }, helper))[0], 200);
+  assert.doesNotMatch((await mailed("l2@p.test", "Your completion letter")).text, /secret/);
+  assert.ok(!JSON.stringify((await get("/api/my", two))[1]).includes("secret"));
+  assert.ok((await get("/api/my", three))[1].classes.find((c) => c.id === cls).attended === false);
+});
 test("every message the database can queue has words", async () => {
   await fetch(PAY_BASE + "/cdn-cgi/handler/scheduled");
   await until("queue empty", async () => (await db.query("select count(*)::int n from messages m join profiles p on p.id = m.profile_id where p.email like '%@p.test' and p.email <> 'r9@p.test' and m.status in ('queued','sending') and m.send_after <= now()")).rows[0].n === 0);

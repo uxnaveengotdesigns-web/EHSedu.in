@@ -1,3 +1,4 @@
+import { matchLearners, readReport } from "/admin/zoom.js";
 const $ = (q, at = document) => at.querySelector(q);
 const WORDS = {
   not_set_up: "The server is not fully set up yet. LOGIN_SECRET is missing in Cloudflare.",
@@ -16,6 +17,11 @@ Object.assign(WORDS, {
   already_has_seat: "This person already has a seat in that batch.", batch_full: "That batch is full.", batch_not_open: "That batch is not open yet, or it was cancelled.", classes_over: "All classes in that batch are over.",
   person_name_missing: "Write the learner's name.", wrong_amount: "Check the amount.", age_not_confirmed: "Confirm that the learner is 18 or older.", check_phone: "Check the phone number. Use 10 digits, or start with + and the country code.",
   not_in_review: "This payment is already settled. Reload the page.", cannot_mark_paid: "Razorpay may still be sending this refund, so it cannot be marked as paid by hand.", cannot_retry: "This refund is already on its way.", batch_not_cancelled: "Only a cancelled batch can be refunded in one go.",
+});
+Object.assign(WORDS, {
+  bad_link: "That is not a Zoom or Google Meet link. Paste the full link, starting with https://.", class_not_found: "This class was cancelled or changed. Reload the page.", class_not_over: "Wait until the class is over.", seat_not_in_session: "One learner is no longer in this batch. Reload the page.",
+  classes_not_over: "The last class is not over yet.", attendance_missing: "Add attendance for every class first.", no_letters_here: "Letters are only for course batches that are not cancelled.", letter_not_ready: "Prepare the letters first.",
+  did_not_attend: "This learner did not attend any class, so no letter can be sent.", signatory_missing: "First add who signs the letters. The owner does this under Receipt and letter details.", seat_not_active: "This seat is no longer active.",
 });
 const PAY = { created: "not paid", failed: "failed", paid: "paid", needs_review: "needs review" };
 const explain = (e) => (e.error === "time_clash" ? `Same time as another class${e.with ? `: ${e.with}` : ""}. Nothing was saved.` : WORDS[e.error] ?? "Something went wrong. Nothing was saved. Try again.");
@@ -48,9 +54,10 @@ const toTime = (date, time) => `${date}T${time}:00+05:30`;
 
 let data;
 function show(name) {
-  $("#login").hidden = name !== "login"; $("#admin").hidden = $("header").hidden = name !== "admin";
+  $("#login").hidden = name !== "login"; $("header").hidden = name === "login"; $("#admin").hidden = name !== "admin"; $("#batch").hidden = name !== "batch";
   if (name === "login") $("dialog").open && $("dialog").close();
 }
+let page = null; // the batch shown on its own page, if any
 async function load(message = "") {
   try { data = await call("/api/admin"); } catch (e) {
     if (e.status === 403) { show("login"); $("#login-problem").textContent = "This login is not a staff login."; await call("/api/logout", {}).catch(() => {}); }
@@ -61,6 +68,7 @@ async function load(message = "") {
   $("#who").textContent = `${data.me.email} (${data.me.role})`;
   $("#said").textContent = message;
   draw();
+  if (page) await drawPage(message);
 }
 
 function field(f) {
@@ -129,6 +137,15 @@ function drawMoney(owner) {
       wait?.cloneNode(true) ?? el("div", { className: "line" }, r.source === "razorpay" ? button("Try again", async () => { try { await call("/api/do/retry_refund", { refund: r.id }); await load("Trying again. Reload in a minute to see the result."); } catch (e) { $("#said").textContent = e.message; } }, "main") : null,
         button("Mark as paid back", () => ask(`Paid back ${rupees(r.amount_paise)} to ${who(r)}?`, [{ name: "reference", label: "Payment reference, shown to the learner", required: true, maxLength: 100 }, { type: "note", label: "Do this only after you have sent the money." }], "Mark as paid back",
           async (v) => { await call("/api/do/mark_refund_paid", { refund: r.id, reference: v.reference }); return "Refund finished. The learner will be told."; }))))),
+    ...data.batches.filter((b) => b.sold && b.status !== "cancelled").flatMap((b) => {
+      const kind = data.courses.find((c) => c.id === b.course_id).kind, due = data.sessions.filter((s) => s.batch_id === b.id && s.status === "scheduled" && new Date(s.ends_at) <= Date.now() && !s.attendance_at);
+      const soon = data.sessions.find((s) => s.batch_id === b.id && s.status === "scheduled" && !s.meeting_ref && new Date(s.ends_at) > Date.now() && new Date(s.starts_at) < Date.now() + 2 * 864e5);
+      return [
+        soon ? el("div", { className: "card" }, el("h3", { textContent: `${b.name}, class ${soon.number} has no link` }), el("p", { textContent: `It starts ${when(soon.starts_at)}. Learners cannot join without it.` }), button("Add the link", () => changeClass(b, soon), "main")) : null,
+        kind === "course" && due.length ? el("div", { className: "card" }, el("h3", { textContent: `Add attendance: ${b.name}` }), el("p", { textContent: `Class ${due.map((s) => s.number).join(", ")} ${due.length === 1 ? "is" : "are"} over.` }), button("Add attendance", () => openPage(b.id), "main")) : null,
+        b.letters_pending ? el("div", { className: "card" }, el("h3", { textContent: `Letters to decide: ${b.name}` }), el("p", { textContent: `${b.letters_pending} waiting.` }), button("Decide letters", () => openPage(b.id), "main")) : null,
+      ].filter(Boolean);
+    }),
     ...review.map((p) => { const open = data.batches.filter((b) => ["open", "closed"].includes(b.status) && b.sold < b.seat_limit); return el("div", { className: "card" }, el("h3", { textContent: `Payment without a seat: ${who(p)}` }),
       el("p", { textContent: `${rupees(p.amount_paise)} for ${p.batch}, ${when(p.at)}. Reason: ${p.review_reason.replaceAll("_", " ")}.` }), el("p", { className: "quiet", textContent: p.email }),
       el("div", { className: "line" }, owner && open.length ? button("Give a seat", () => ask(`Seat for ${who(p)}`, [{ name: "batch", label: "Batch", options: open.map((b) => [b.id, `${b.name} (${b.seat_limit - b.sold} free)`]) }, { type: "note", label: "Ask the learner first if this is not the batch they chose." }], "Give this seat",
@@ -148,8 +165,9 @@ function drawMoney(owner) {
   $("#refunds").replaceChildren(...(done.length ? done.map((r) => line(`${who(r)} · ${r.batch}${r.amount_paise ? ` · ${rupees(r.amount_paise)}` : ""}${r.refund_number ? ` · refund ${r.refund_number}` : ""}${r.reference ? ` · ref ${r.reference}` : ""}${r.decision_reason ? ` · ${r.decision_reason}` : ""}`,
     el("span", { className: r.status === "processed" ? "tag open" : "tag", textContent: r.status === "processed" ? "paid back" : r.status !== "approved" ? r.status : r.source === "direct" ? "to pay by hand" : r.by_hand_ok ? "not sent" : r.with_razorpay ? "with Razorpay" : r.problem ? "trying again" : "being sent" }))) : [line("No refunds yet.")]));
 }
-$("#seller").onclick = () => ask("Receipt details", [{ type: "note", label: "Shown at the top of every new receipt. Receipts already issued do not change." }, { name: "name", label: "Business or person name", value: data.seller.name, required: true, maxLength: 120 }, { name: "address", label: "Address", value: data.seller.address, maxLength: 300 },
-  { name: "email", label: "Email", type: "email", value: data.seller.email, maxLength: 120 }, { name: "phone", label: "Phone", value: data.seller.phone, maxLength: 30 }], "Save", async (v) => { await call("/api/admin/seller", v); return "Receipt details saved."; });
+$("#seller").onclick = () => ask("Receipt and letter details", [{ type: "note", label: "Used on every new receipt and letter. Ones already issued do not change." }, { name: "name", label: "Business or person name", value: data.seller.name, required: true, maxLength: 120 }, { name: "address", label: "Address", value: data.seller.address, maxLength: 300 },
+  { name: "email", label: "Email", type: "email", value: data.seller.email, maxLength: 120 }, { name: "phone", label: "Phone", value: data.seller.phone, maxLength: 30 },
+  { name: "signatory", label: "Letters are signed by (name)", value: data.seller.signatory, maxLength: 120 }, { name: "signatory_title", label: "Their title, such as Founder and Mentor", value: data.seller.signatory_title, maxLength: 120 }], "Save", async (v) => { await call("/api/admin/seller", v); return "Details saved."; });
 const addLearner = (b, course) => ask(`Add a learner to ${b.name}`, [{ type: "note", label: "For someone who paid you directly. They get a seat, a receipt and an email." },
   { name: "name", label: "Full name", required: true, maxLength: 120 }, { name: "email", label: "Email", type: "email", required: true }, { name: "phone", label: "WhatsApp number", type: "tel", required: true, maxLength: 20 },
   { name: "rupees", label: "Amount received in rupees", type: "number", min: 1, step: "0.01", value: (b.price_paise ?? course.price_paise) / 100, required: true }, { name: "method", label: "Paid by", options: [["upi", "UPI"], ["bank", "Bank transfer"], ["cash", "Cash"]] },
@@ -166,9 +184,10 @@ function batchCard(b, owner) {
     el("div", { className: "line" }, el("h3", { textContent: b.name }), el("span", { className: b.status === "open" && !closed ? "tag open" : "tag", textContent: closed ? "sales closed" : b.status })),
     el("p", { textContent: notes.filter(Boolean).join(" ") }),
     el("ul", { className: "classes" }, ...classes.map((s) => el("li", {}, el("span", { textContent: `Class ${s.number}: ${when(s.starts_at)} to ${clock(s.ends_at)}` }),
-      el("span", { className: "quiet", textContent: s.status === "cancelled" ? "cancelled" : s.meeting_ref ? `Zoom ${s.meeting_ref}` : "no Zoom ID yet" }),
+      el("span", { className: "quiet", textContent: s.status === "cancelled" ? "cancelled" : new Date(s.ends_at) <= now ? (s.attendance_at ? "attendance saved" : b.sold ? "attendance needed" : "over") : s.meeting_ref ? "link added" : "no link yet" }),
       s.status === "scheduled" && new Date(s.ends_at) > now ? button("Change", () => changeClass(b, s)) : null))),
     el("div", { className: "line" },
+      b.sold ? button("Learners, attendance and letters", () => openPage(b.id), "main") : null,
       b.status === "draft" ? button("Open for sale", () => openBatch(b, course), "main") : null,
       owner && ["open", "closed"].includes(b.status) && b.sold < b.seat_limit && classes.some((s) => s.status === "scheduled" && new Date(s.ends_at) > now) ? button("Add learner", () => addLearner(b, course)) : null,
       classes.length ? button("Copy", () => batchForm(b, classes)) : null,
@@ -182,12 +201,12 @@ const openBatch = (b, course) => ask(`Open ${b.name} for sale?`, [{ type: "note"
 
 const changeClass = (b, s) => ask(`${b.name}, class ${s.number}`, [
   { name: "date", label: "Date", type: "date", value: day(s.starts_at), required: true }, { name: "from", label: "Starts", type: "time", value: hhmm(s.starts_at), required: true }, { name: "to", label: "Ends", type: "time", value: hhmm(s.ends_at), required: true },
-  { name: "meeting_ref", label: "Zoom meeting ID", value: s.meeting_ref ?? "", maxLength: 200 }, { type: "note", label: b.sold ? `If you change the time, ${b.sold} learners will be told.` : "Nobody has bought a seat yet." }], "Save",
+  { name: "link", label: "Zoom or Meet link", type: "url", value: s.meeting_ref ?? "", maxLength: 500 }, { name: "later", label: "Use this link for all later classes in this batch too", type: "checkbox", value: true }, { type: "note", label: "Learners get the link on their page from 30 minutes before the class." }, { type: "note", label: b.sold ? `If you change the time, ${b.sold} learners will be told.` : "Nobody has bought a seat yet." }], "Save",
   async (v) => {
     const starts_at = toTime(v.date, v.from), ends_at = toTime(v.date, v.to);
-    const moved = +new Date(starts_at) !== +new Date(s.starts_at) || +new Date(ends_at) !== +new Date(s.ends_at);
+    const moved = v.date !== day(s.starts_at) || v.from !== hhmm(s.starts_at) || v.to !== hhmm(s.ends_at); // what the person changed, not hidden seconds
     const told = moved ? (await call("/api/do/move_session", { session: s.id, starts_at, ends_at })).result : 0;
-    if (v.meeting_ref.trim() !== (s.meeting_ref ?? "")) await call("/api/admin/meeting", { session: s.id, meeting_ref: v.meeting_ref });
+    if (v.link.trim() !== (s.meeting_ref ?? "")) await call("/api/do/set_meeting", { session: s.id, link: v.link, later: v.later === "on" });
     return moved ? `Class moved. ${told} learners will be told.` : "Class saved.";
   });
 
@@ -218,6 +237,64 @@ function batchForm(from, classes) {
 $("#add-batch").onclick = () => batchForm();
 $("#add-course").onclick = () => ask("Add course", [{ name: "kind", label: "Type", options: [["course", "Course (50 seats)"], ["webinar", "Webinar (95 seats)"]] }, { name: "title", label: "Name", required: true, maxLength: 120 }, { name: "summary", label: "Short description", maxLength: 500 }], "Add course",
   async (v) => { await call("/api/admin/course", v); return "Course added. It stays hidden until you show it on the website."; });
+
+// ---- one batch: classes, attendance, letters
+async function openPage(id) { page = id; try { await drawPage(); scrollTo(0, 0); } catch (e) { page = null; $("#said").textContent = e.message; } }
+$("#back").onclick = () => { page = null; load(); };
+async function drawPage(message = "") {
+  const b = data.batches.find((x) => x.id === page), course = data.courses.find((c) => c.id === b.course_id), x = await call(`/api/admin/batch?id=${page}`), now = Date.now();
+  show("batch"); $("#batch-name").textContent = `${course.title}, ${b.name}`; $("#batch-said").textContent = message;
+  const live = x.classes.filter((s) => s.status === "scheduled"), over = live.length && live.every((s) => new Date(s.ends_at) <= now), missing = live.filter((s) => !s.attendance_at);
+  $("#batch-classes").replaceChildren(...x.classes.map((s) => { const ended = new Date(s.ends_at) <= now; return line(`Class ${s.number}: ${when(s.starts_at)} to ${clock(s.ends_at)}`,
+    el("span", { className: "quiet", textContent: s.status === "cancelled" ? "cancelled" : s.attendance_at ? "attendance saved" : ended ? "attendance needed" : s.meeting_ref ? "link added" : "no link yet" }),
+    s.status === "scheduled" && ended ? button(s.attendance_at ? "Change attendance" : "Add attendance", () => takeAttendance(b, s, x), s.attendance_at ? "" : "main") : null,
+    s.status === "scheduled" && !ended ? button("Change", () => changeClass(b, s)) : null); }));
+  const prepared = x.learners.some((l) => l.decision), full = x.learners.filter((l) => l.decision === "pending" && l.sessions_attended === l.sessions_total && l.sessions_total > 0).length;
+  $("#batch-note").textContent = course.kind !== "course" ? "Webinars have no letters." : !over ? "Letters open after the last class." : missing.length ? "Add attendance for every class to open the letters." : `A class counts when the learner stayed for ${x.percent}% of it.`;
+  $("#batch-actions").replaceChildren(...[
+    course.kind === "course" && over && !missing.length && x.learners.some((l) => !l.decision) ? button("Prepare letters", async () => { try { await call("/api/do/prepare_letters_now", { batch: b.id }); await load("Letters are ready for your decision."); } catch (e) { $("#batch-said").textContent = e.message; } }, "main") : null,
+    full && !missing.length ? button(`Send to all ${full} with full attendance`, () => ask("Send letters", [{ type: "note", label: `${full} learners attended every class. Each gets a letter and an email. A sent letter cannot be taken back.` }], `Send ${full} letters`, async () => `${(await call("/api/do/send_full_letters", { batch: b.id })).result} letters sent.`), "main") : null].filter(Boolean));
+  const cell = (l, s) => { const a = x.attendance.find((y) => y.seat_id === l.seat && y.session_id === s.id); return el("td", { title: a?.correction_reason ? `Corrected: ${a.correction_reason}` : "", textContent: !s.attendance_at ? "–" : `${a?.counted ? "Yes" : "No"}, ${a?.minutes ?? 0} min${a?.correction_reason ? " *" : ""}` }); };
+  $("#learners").replaceChildren(el("thead", {}, el("tr", {}, ...["Learner", "Zoom number", ...live.map((s) => `Class ${s.number}`), "Letter"].map((t) => el("th", { scope: "col", textContent: t })))),
+    el("tbody", {}, ...x.learners.map((l) => el("tr", {}, el("td", {}, el("strong", { textContent: l.name }), el("br"), el("span", { className: "quiet", textContent: [l.email, l.phone].filter(Boolean).join(" · ") })), el("td", { textContent: l.code }), ...live.map((s) => cell(l, s)),
+      el("td", {}, ...letterCell(l, missing.length > 0))))));
+}
+function letterCell(l, missing) {
+  if (!l.decision) return ["–"];
+  if (l.decision === "send") return [el("a", { href: `/my/letter/?id=${l.seat}`, target: "_blank", textContent: `Letter ${l.letter_number}` }), " ", button("Fix name", () => ask(`Name on ${l.name}'s letter`, [{ name: "name", label: "Name", value: l.letter_name ?? l.name, required: true, maxLength: 120 }, { type: "note", label: "The letter changes at once. No new email is sent." }], "Save name",
+    async (v) => { await call("/api/do/correct_letter_name", { seat: l.seat, name: v.name }); return "Name corrected."; }))];
+  const all = l.sessions_attended === l.sessions_total, count = `${l.sessions_attended} of ${l.sessions_total}`;
+  const send = l.sessions_attended && !missing ? button("Send", () => ask(`Send ${l.name}'s letter`, [{ type: "note", label: `Attended ${count} classes. The letter says so. It cannot be taken back.` }, ...(all ? [] : [{ name: "reason", label: "Why send it anyway? Only staff see this.", required: true, maxLength: 300 }])], "Send letter",
+    async (v) => { await call("/api/do/decide_letter", { seat: l.seat, send: true, reason: v.reason ?? null }); return `Letter sent to ${l.name}.`; }), "main") : null;
+  const hold = l.decision === "pending" && !missing ? button("Do not send", () => ask(`No letter for ${l.name}?`, [{ type: "note", label: `Attended ${count} classes. You can still send it later.` }, { name: "reason", label: "Reason, shown to the learner", required: true, maxLength: 300 }], "Do not send",
+    async (v) => { await call("/api/do/decide_letter", { seat: l.seat, send: false, reason: v.reason }); return `${l.name} will be told.`; })) : null;
+  return [l.decision === "withhold" ? `Not sent: ${l.reason} ` : `${count} `, send, " ", hold].filter(Boolean);
+}
+function takeAttendance(b, s, x) {
+  const length = Math.round((new Date(s.ends_at) - new Date(s.starts_at)) / 60000), need = Math.ceil(length * x.percent / 100);
+  const found = el("p", { role: "status" }), left = el("div");
+  const file = el("input", { type: "file", accept: ".csv,text/csv" });
+  const rows = x.learners.map((l) => { const a = x.attendance.find((y) => y.seat_id === l.seat && y.session_id === s.id); const input = el("input", { type: "number", min: 0, max: 1440, step: 1, value: a?.minutes ?? 0 }); input.required = true; input.setAttribute("aria-label", `Minutes for ${l.name}`);
+    const mark = el("span", { className: "quiet" }); const show = () => { mark.textContent = Number(input.value) >= need ? "counts" : "does not count"; }; input.oninput = show; show();
+    return { l, input, show, node: el("li", {}, el("span", { textContent: `${l.name} (${l.code})` }), mark, input, button("Full", () => { input.value = length; show(); })) }; });
+  file.onchange = async () => {
+    left.replaceChildren(); found.textContent = "";
+    if (!file.files[0]) return;
+    try {
+      const report = readReport(await file.files[0].text(), +new Date(s.starts_at), +new Date(s.ends_at)), m = matchLearners(report.people, x.learners);
+      for (const r of rows) { r.input.value = m.minutes.get(r.l.seat) ?? 0; r.show(); }
+      found.textContent = `Found ${m.minutes.size} of ${rows.length} learners in the file.${report.warning ? ` ${report.warning}` : ""}`;
+      if (m.unknown.length) left.replaceChildren(el("p", { textContent: "These names did not match anyone. Choose who they are, or leave them if they are staff or guests." }), ...m.unknown.map((p) => {
+        const pick = el("select", {}, el("option", { value: "", textContent: "Not a learner" }), ...rows.map((r) => el("option", { value: r.l.seat, textContent: `${r.l.name} (${r.l.code})` }))); let was = null;
+        pick.onchange = () => { if (was) { was.input.value = Math.max(0, was.input.value - p.minutes); was.show(); } was = rows.find((r) => r.l.seat === pick.value) ?? null; if (was) { was.input.value = Math.min(length, Number(was.input.value) + p.minutes); was.show(); } };
+        return el("label", {}, `${p.name}, ${p.minutes} min`, pick); }));
+    } catch (e) { found.textContent = e.message; }
+  };
+  ask(`Attendance: ${b.name}, class ${s.number}`, [{ type: "note", label: `The class was ${length} minutes. ${need} minutes or more counts.` }, el("label", {}, "Zoom participant report (CSV), if you have one", file), found, left,
+    el("ul", { className: "classes minutes" }, ...rows.map((r) => r.node)), ...(s.attendance_at ? [{ name: "reason", label: "Reason for the change", required: true, maxLength: 300 }] : [])], "Save attendance",
+    async (v) => { const { result } = await call("/api/do/save_attendance", { session: s.id, rows: rows.map((r) => ({ seat: r.l.seat, minutes: Math.round(Number(r.input.value)) })), reason: v.reason ?? null });
+      return `Attendance saved. ${result.present} of ${rows.length} counted.${result.locked ? ` ${result.locked} not changed, because their letter is already sent.` : ""}`; });
+}
 
 $("#ask-code").onsubmit = async (e) => {
   e.preventDefault(); const email = e.target.email.value.trim(), go = $("button", e.target); go.disabled = true; $("#login-problem").textContent = "";

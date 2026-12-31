@@ -85,6 +85,7 @@ export async function afterwards(env: Work) {
 export async function hourly(env: Work) {
   await catchUp(env).catch(log("catching up"));
   await withDb(env.DB.connectionString, server, (c) => c.query("select public.scheduled_jobs()")).catch(log("hourly jobs"));
+  await withDb(env.DB.connectionString, server, (c) => c.query("select public.class_jobs()")).catch(log("class jobs"));
   await sendRefunds(env, 8).catch(log("refunds"));
   for (let round = 0; round < 6; round++) if ((await sendEmails(env, 25).catch((e) => { log("emails")(e); return 0; })) < 25) break;
 }

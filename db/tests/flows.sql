@@ -133,6 +133,10 @@ select t.login('a@x.test'); set role member;
 select t.ok((select count(*) = 0 from public.letters), 'a learner cannot see an undecided letter');
 select t.fails($$select public.decide_letter(t.seat('B1','a@x.test'), true)$$, 'staff_only', 'a learner cannot approve a letter');
 reset role; select t.login('coord@x.test'); set role member;
+select t.fails($$select public.decide_letter(t.seat('B1','a@x.test'), true)$$, 'attendance_missing', 'no letter while a class has no attendance');
+reset role; update public.sessions set attendance_at = now() where batch_id = t.batch('B1'); set role member;
+select t.fails($$select public.decide_letter(t.seat('B1','a@x.test'), true)$$, 'signatory_missing', 'no letter without a name to sign it');
+reset role; update public.seller set signatory = 'K. Natrajan', signatory_title = 'Mentor'; set role member;
 select t.ok(public.decide_letter(t.seat('B1','a@x.test'), true) = 1, 'full attendance: sent without a reason');
 select t.fails($$select public.decide_letter(t.seat('B1','c@x.test'), true, 'kind')$$, 'did_not_attend', 'no letter for zero sessions');
 select t.fails($$select public.record_attendance(t.seat('B1','c@x.test'), (select id from public.sessions where batch_id = t.batch('B1') and number = 1), 180)$$, 'reason_needed', 'a correction needs a reason');
@@ -239,7 +243,7 @@ select t.ok((select count(*) = 0 from (select receipt_number - row_number() over
 \echo '--- emails'
 create table t.mail as select * from public.claim_messages(5000);
 select t.ok((select count(*) = 0 from public.claim_messages(5000)), 'an email is taken by one run only');
-select t.ok((select count(*) = 0 from t.mail where template in ('completion_letter', 'letter_withheld')), 'letters wait until they are built');
+select t.ok((select count(*) = 2 and bool_and(facts ->> 'letter_number' is not null and not data ? 'reason') from t.mail where template = 'completion_letter'), 'a letter email knows its number and never carries the staff note');
 select t.ok((select facts ->> 'receipt_number' is not null and jsonb_array_length(facts -> 'classes') = 3 from t.mail where template = 'seat_confirmed' and email = 'a@x.test'), 'a confirmation knows the receipt and classes');
 select t.ok((select facts ->> 'refund_number' = '1' and facts ->> 'refund_direct' = 'true' from t.mail where template = 'refund_paid' and email = 'd1@x.test'), 'a refund email knows the refund');
 select public.finish_message((select min(id) from t.mail), false), public.finish_message((select max(id) from t.mail), true) \g /dev/null
@@ -247,6 +251,71 @@ select t.ok((select status = 'queued' and send_after > now() from public.message
 update public.messages set attempts = 5, status = 'sending' where id = (select min(id) from t.mail);
 select public.finish_message((select min(id) from t.mail), false) \g /dev/null
 select t.ok((select status = 'failed' from public.messages where id = (select min(id) from t.mail)), 'and stops after five tries');
+
+\echo '--- class links, attendance and letters for a whole batch'
+reset role;
+create function t.class(b text, n integer) returns uuid language sql security definer as $$ select id from public.sessions where batch_id = t.batch(b) and number = n $$;
+grant execute on all functions in schema t to member; select t.login('coord@x.test'); set role member;
+insert into public.batches (course_id, name, enrol_closes_at) select id, 'C1', now() + interval '50 days' from public.courses where kind = 'course';
+insert into public.sessions (batch_id, number, starts_at, ends_at) select t.batch('C1'), n, now() + make_interval(days => 50 + n), now() + make_interval(days => 50 + n, hours => 3) from generate_series(1, 2) n;
+reset role; grant execute on all functions in schema t to member; select t.login('owner@x.test'); set role member;
+select public.open_batch(t.batch('C1')) \g /dev/null
+reset role; update public.batches set public_from = null where name = 'C1';
+select t.login(null); select t.buy('C1', m || '@c.test') from unnest(array['p','q','r']) m \g /dev/null
+select t.ok((select count(distinct code) = count(*) and min(code) >= 1001 from public.seats), 'every seat has its own number');
+select t.login('coord@x.test'); set role member;
+select t.fails($$select public.set_meeting(t.class('C1',1), 'https://evil.test/zoom.us/j/1', false)$$, 'bad_link', 'only Zoom and Meet links are accepted');
+select t.fails($$select public.set_meeting(t.class('C1',1), 'javascript:alert(1)', false)$$, 'bad_link', 'and nothing that could run');
+select t.fails($$update public.sessions set meeting_ref = 'x'$$, '42501', 'a link cannot skip that check');
+select t.ok(public.set_meeting(t.class('C1',1), 'https://us02web.zoom.us/j/123?pwd=abc', true) = 2, 'one link can serve all later classes');
+reset role; select t.login('p@c.test'); set role member;
+select t.fails($$select public.join_class(t.class('C1',1))$$, 'too_early', 'the link is not given out early');
+reset role; update public.sessions set starts_at = now() + interval '20 minutes', ends_at = now() + interval '200 minutes' where id = t.class('C1',1);
+set role member;
+select t.ok(public.join_class(t.class('C1',1)) like '%zoom.us/j/123%', 'a learner gets it near the start');
+reset role; select t.login('a@x.test'); set role member;
+select t.fails($$select public.join_class(t.class('C1',1))$$, 'class_not_found', 'someone without a seat does not');
+select t.fails($$select public.save_attendance(t.class('C1',1), '[]', null)$$, 'staff_only', 'a learner cannot save attendance');
+reset role; select public.class_jobs() \g /dev/null
+select public.class_jobs() \g /dev/null
+select t.ok((select count(*) = 3 from public.messages where template = 'class_soon'), 'each learner gets one reminder');
+select t.ok((select count(*) = 0 from public.messages where template = 'link_missing'), 'staff are left alone when the link is there');
+update public.sessions set starts_at = now() + interval '20 hours', ends_at = now() + interval '23 hours', meeting_ref = null where id = t.class('C1',1);
+select public.class_jobs() \g /dev/null
+select t.ok((select count(*) = 3 from public.messages where template = 'class_tomorrow') and (select count(*) = 2 from public.messages where template = 'link_missing'), 'a day before: learners are reminded, staff are told the link is missing');
+select t.ok((select count(*) = 0 from public.claim_messages(500) where template = 'class_soon'), 'an outdated reminder is not sent');
+select t.ok((select count(*) = 3 from public.messages where template = 'class_soon' and status = 'skipped'), 'a reminder for the old time is dropped');
+select t.login('coord@x.test'); set role member;
+select t.fails($$select public.save_attendance(t.class('C1',1), '[]', null)$$, 'class_not_over', 'no attendance before the class ends');
+select t.fails($$select public.prepare_letters_now(t.batch('C1'))$$, 'classes_not_over', 'no letters before the last class');
+reset role; update public.sessions set starts_at = now() - make_interval(days => 200 + number), ends_at = now() - make_interval(days => 200 + number) + interval '3 hours' where batch_id = t.batch('C1');
+set role member;
+select t.fails($$select public.prepare_letters_now(t.batch('C1'))$$, 'attendance_missing', 'no letters without attendance');
+select t.fails(format('select public.save_attendance(t.class(''C1'',1), %L, null)', jsonb_build_array(jsonb_build_object('seat', t.seat('B1','a@x.test'), 'minutes', 180))), 'seat_not_in_session', 'a learner from another batch is refused');
+select t.ok(public.save_attendance(t.class('C1',1), jsonb_build_array(jsonb_build_object('seat', t.seat('C1','p@c.test'), 'minutes', 135), jsonb_build_object('seat', t.seat('C1','q@c.test'), 'minutes', 134)), null) ->> 'present' = '1', '135 of 180 minutes counts, 134 does not');
+select t.ok((select minutes = 0 and not counted from public.attendance where seat_id = t.seat('C1','r@c.test')), 'anyone not in the file was absent');
+select t.fails(format('select public.save_attendance(t.class(''C1'',1), %L, null)', jsonb_build_array(jsonb_build_object('seat', t.seat('C1','q@c.test'), 'minutes', 180))), 'reason_needed', 'changing it later needs a reason');
+select public.save_attendance(t.class('C1',1), jsonb_build_array(jsonb_build_object('seat', t.seat('C1','p@c.test'), 'minutes', 135), jsonb_build_object('seat', t.seat('C1','q@c.test'), 'minutes', 180)), 'Joined by phone') \g /dev/null
+select t.ok((select corrected_by is not null and correction_reason = 'Joined by phone' from public.attendance where seat_id = t.seat('C1','q@c.test')) and (select corrected_by is null from public.attendance where seat_id = t.seat('C1','p@c.test')), 'only what changed is marked as corrected');
+select public.save_attendance(t.class('C1',2), jsonb_build_array(jsonb_build_object('seat', t.seat('C1','p@c.test'), 'minutes', 180)), null) \g /dev/null
+select t.ok(public.prepare_letters_now(t.batch('C1')) = 3, 'three letters wait for a decision');
+reset role; select t.login('p@c.test'); set role member;
+select public.set_letter_name(t.seat('C1','p@c.test'), 'Priya S') \g /dev/null
+select t.fails($$select public.set_letter_name(t.seat('C1','q@c.test'), 'Hacked')$$, 'seat_not_found', 'nobody names another person''s letter');
+reset role; select t.login('coord@x.test'); set role member;
+select t.ok(public.send_full_letters(t.batch('C1')) = 1, 'one click sends to full attendance only');
+select t.ok((select letter ->> 'name' = 'Priya S' and letter ->> 'attended' = '2' and (letter ->> 'hours')::numeric = 6 and letter #>> '{seller,signatory}' = 'K. Natrajan' from public.letters where seat_id = t.seat('C1','p@c.test')), 'the letter uses the chosen name and true numbers');
+select public.decide_letter(t.seat('C1','q@c.test'), false, 'Missed class 2') \g /dev/null
+select t.ok(public.decide_letter(t.seat('C1','q@c.test'), true, 'Watched it later') is not null, 'a no can become a yes');
+select t.fails($$select public.decide_letter(t.seat('C1','q@c.test'), false, 'x')$$, 'already_decided', 'a sent letter stays sent');
+select t.ok(public.save_attendance(t.class('C1',2), '[]', 'test') ->> 'locked' = '1', 'attendance behind a sent letter is locked');
+select public.correct_letter_name(t.seat('C1','p@c.test'), 'Priya Sundar') \g /dev/null
+select t.ok((select letter ->> 'name' = 'Priya Sundar' and letter ->> 'course' is not null from public.letters where seat_id = t.seat('C1','p@c.test')), 'staff can fix a spelling mistake');
+reset role; select t.login('p@c.test'); set role member;
+select t.fails($$select public.set_letter_name(t.seat('C1','p@c.test'), 'X')$$, 'letter_already_sent', 'the learner cannot change a sent letter');
+reset role; select t.login(null);
+update public.batches set status = 'closed' where name = 'C1';
+select t.ok((select count(*) = 0 from (select number - row_number() over (order by number) as gap from public.letters where number is not null) x where gap <> 0), 'letter numbers have no gaps');
 
 \echo '--- privacy'
 select t.login('a@x.test'); set role member;

@@ -13,9 +13,10 @@ Neon holds the database. Cloudflare Workers runs the server.
 - **Checkout:** `/join/` lists open batches and takes payment through Razorpay.
 - **Learners:** `/my/` shows their seats, classes, receipts and refund requests.
 - **Money:** receipts, direct payments (UPI, bank, cash), refund approval, refunds sent through Razorpay or by hand, and a file for the accountant.
+- **Classes:** Zoom or Meet links, reminders the day before and the hour before, attendance from Zoom's report or by hand, and completion letters.
 - **Emails:** queued by the database, sent right after a change and again every hour. All wording is in `server/src/emails.ts`.
 
-Online at https://ehsedu-in.ehsexpertzone.workers.dev. Payments stay off until the Razorpay keys are set. Letter emails wait until letters are built.
+Online at https://ehsedu-in.ehsexpertzone.workers.dev. Payments stay off until the Razorpay keys are set.
 
 | Folder | What is inside |
 | --- | --- |
@@ -32,6 +33,9 @@ Online at https://ehsedu-in.ehsexpertzone.workers.dev. Payments stay off until t
 - Only the owner approves refunds, records direct payments and marks refunds as paid.
 - A Razorpay refund can be paid by hand only after Razorpay clearly refused it. "No answer" is not a refusal.
 - Receipts are not GST tax invoices. If the business registers for GST, build proper tax invoices first.
+- A learner gets the class link only from their own page, from 30 minutes before the class. It is never emailed.
+- Attendance is matched by the number in the learner's Zoom name, because Zoom often leaves emails out of its report.
+- No letter goes out until every class has attendance. A sent letter, and the attendance behind it, cannot change; only the spelling of the name can.
 - `confirm_payment` must be called only after Razorpay's signature is checked.
 - A seat is given only after Razorpay itself confirms the money, never on the word of the browser.
 - Before real sales, add a bot check to checkout: a script could hold every seat for 10 minutes at a time.
@@ -78,5 +82,5 @@ The person logs in once with their email. Then run this in Neon's SQL editor:
 - [x] C. Login and roles: staff login works online with emailed codes
 - [x] D. Admin: online, first batch saved
 - [ ] E. Checkout, receipts and refunds: built and tested, waiting for Razorpay test keys
-- [ ] F. Attendance, letters and Zoom details
+- [x] F. Attendance, letters and Zoom details
 - [ ] G. Full rehearsal

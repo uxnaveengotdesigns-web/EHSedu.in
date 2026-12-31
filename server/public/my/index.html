@@ -24,7 +24,10 @@
   </section>
   <noscript>This page needs JavaScript.</noscript>
 </main>
-<dialog><form method="dialog"><h2>Cancel and ask for a refund</h2>
+<dialog id="name-box"><form method="dialog"><h2>Name on your letter</h2>
+  <label>Write your name as it should appear<input name="name" required maxlength="120" autocomplete="name"></label>
+  <p role="alert"></p><button class="main">Save name</button> <button type="button" id="name-close">Close</button></form></dialog>
+<dialog id="refund-box"><form method="dialog"><h2>Cancel and ask for a refund</h2>
   <p>The team reviews every request. You keep your seat until they decide. If they approve it, your seat closes.</p>
   <label>Why do you want to cancel?<input name="reason" required maxlength="300"></label>
   <p role="alert"></p><button class="main" id="send">Send request</button> <button type="button" id="close">Keep my seat</button></form></dialog>

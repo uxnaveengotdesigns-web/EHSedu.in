@@ -90,7 +90,8 @@ test("a batch is made with its classes, and a clash names the other class", asyn
   const mine = data.sessions.filter((s) => s.batch_id === made.result);
   assert.equal(mine.length, 2);
   assert.deepEqual(await act("move_session", { session: mine[0].id, starts_at: at(29, 0), ends_at: at(29, 3) }, coordinator), [200, { result: 0 }]);
-  assert.equal((await post("/api/admin/meeting", { session: mine[0].id, meeting_ref: " 123 456 " }, coordinator)).status, 200);
+  assert.deepEqual(await act("set_meeting", { session: mine[0].id, link: "https://zoom.us/j/5?pwd=a", later: false }, coordinator), [200, { result: 1 }]);
+  assert.deepEqual(await act("set_meeting", { session: mine[0].id, link: "https://example.com/j/5", later: false }, coordinator), [400, { error: "bad_link" }]);
 });
 test("courses are added and edited by staff only", async () => {
   assert.equal((await post("/api/admin/course", { kind: "webinar", title: "W" }, coordinator)).status, 200);

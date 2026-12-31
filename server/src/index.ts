@@ -212,11 +212,14 @@ async function handle(request: Request, env: Env): Promise<Response> {
       const rows = async (sql: string) => (await c.query(sql, [who.id])).rows;
       return {
         profile: (await rows("select email, full_name, role from public.profiles where id = $1"))[0],
-        payments: await rows(`select p.id, p.amount_paise, p.status, p.paid_at, p.receipt_number, p.receipt, s.id as seat_id, s.status as seat_status, p.batch_id
+        payments: await rows(`select p.id, p.amount_paise, p.status, p.paid_at, p.receipt_number, p.receipt, s.id as seat_id, s.status as seat_status, s.code, s.letter_name, p.batch_id
           from public.payments p left join public.seats s on s.id = p.seat_id where p.profile_id = $1 and p.status in ('paid', 'needs_review') order by p.paid_at desc`),
         refunds: await rows(`select r.id, r.payment_id, r.status, r.reason, r.amount_paise, r.decision_reason, r.processed_at
           from public.refunds r join public.payments p on p.id = r.payment_id where p.profile_id = $1 and r.status <> 'withdrawn' order by r.created_at desc`),
-        classes: await rows(`select x.batch_id, x.number, x.starts_at, x.ends_at, x.status from public.sessions x
+        letters: await rows(`select l.seat_id, l.decision, l.number, l.reason, l.sessions_attended, l.sessions_total from public.letters l join public.seats s on s.id = l.seat_id where s.profile_id = $1 and l.decision <> 'pending'`)
+          .then((all) => all.map((l) => (l.decision === "send" ? { ...l, reason: null } : l))), // the staff note on a sent letter is private
+        classes: await rows(`select x.id, x.batch_id, x.number, x.starts_at, x.ends_at, x.status, x.meeting_ref is not null as has_link, case when x.attendance_at is not null then coalesce(a.counted, false) end as attended
+          from public.sessions x left join public.seats t on t.batch_id = x.batch_id and t.profile_id = $1 and t.status = 'active' left join public.attendance a on a.session_id = x.id and a.seat_id = t.id
           where x.batch_id in (select batch_id from public.seats where profile_id = $1 and status = 'active') order by x.starts_at`),
       };
     }));
@@ -228,6 +231,28 @@ async function handle(request: Request, env: Env): Promise<Response> {
       if (!found) throw new Refused(404, "not_found");
       found.refunds = (await c.query("select refund_number, amount_paise, processed_at from public.refunds where payment_id = $1 and status = 'processed' order by refund_number", [found.id])).rows;
       return found;
+    }));
+  }
+  if (route === "GET /api/letter") {
+    const who = await whoIs(request, env);
+    const found = await withDb(db, who, async (c) => (await c.query("select number, decided_at, letter from public.letters where seat_id = $1 and decision = 'send'", [url.searchParams.get("id")])).rows[0]);
+    if (!found) throw new Refused(404, "not_found");
+    return json(found);
+  }
+  if (route === "GET /api/admin/batch") {
+    // One batch in full: who is in it, what they attended, and where their letter stands.
+    const who = await whoIs(request, env);
+    return json(await withDb(db, who, async (c) => {
+      await onlyStaff(c, who.id);
+      const rows = async (sql: string) => (await c.query(sql, [url.searchParams.get("id")])).rows;
+      return {
+        classes: await rows("select id, number, starts_at, ends_at, status, meeting_ref, attendance_at from public.sessions where batch_id = $1 order by starts_at"),
+        learners: await rows(`select s.id as seat, s.code, coalesce(nullif(p.full_name, ''), p.email) as name, p.email, p.phone, p.zoom_email, s.letter_name,
+          l.decision, l.number as letter_number, l.sessions_attended, l.sessions_total, l.reason, l.sent_at
+          from public.seats s join public.profiles p on p.id = s.profile_id left join public.letters l on l.seat_id = s.id where s.batch_id = $1 and s.status = 'active' order by lower(p.full_name), s.code`),
+        attendance: await rows("select a.seat_id, a.session_id, a.minutes, a.counted, a.correction_reason from public.attendance a join public.sessions x on x.id = a.session_id where x.batch_id = $1"),
+        percent: (await c.query("select value from public.settings where key = 'attended_percent'")).rows[0].value,
+      };
     }));
   }
   if (route === "GET /api/admin/payments.csv") {
@@ -248,7 +273,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const who = await whoIs(request, env);
     const b = await readBody(request, url);
     const part = (name: string) => (typeof b[name] === "string" ? (b[name] as string).trim().slice(0, 300) : "");
-    const done = await withDb(db, who, async (c) => (await c.query("update public.seller set name = $1, address = $2, email = $3, phone = $4", [text(b, "name", 120), part("address"), part("email"), part("phone")])).rowCount);
+    const done = await withDb(db, who, async (c) => (await c.query("update public.seller set name = $1, address = $2, email = $3, phone = $4, signatory = $5, signatory_title = $6", [text(b, "name", 120), part("address"), part("email"), part("phone"), part("signatory"), part("signatory_title")])).rowCount);
     if (!done) throw new Refused(403, "not_allowed");
     return json({ ok: true });
   }
@@ -264,9 +289,10 @@ async function handle(request: Request, env: Env): Promise<Response> {
           from public.courses c order by c.created_at`),
         batches: await rows(`select b.id, b.course_id, b.name, b.teaching_language, b.seat_limit, b.price_paise, b.status, b.enrol_closes_at, b.public_from,
           (select count(*)::int from public.seats s where s.batch_id = b.id and s.status = 'active') as sold,
+          (select count(*)::int from public.letters l join public.seats s on s.id = l.seat_id where s.batch_id = b.id and s.status = 'active' and l.decision = 'pending') as letters_pending,
           (select min(s.starts_at) from public.sessions s where s.batch_id = b.id) as first_class
           from public.batches b order by first_class desc nulls first`),
-        sessions: await rows("select id, batch_id, number, starts_at, ends_at, meeting_ref, status from public.sessions order by starts_at"),
+        sessions: await rows("select id, batch_id, number, starts_at, ends_at, meeting_ref, status, attendance_at from public.sessions order by starts_at"),
         payments: await rows(`select p.id, p.batch_id, p.seat_id, f.full_name, f.email, b.name as batch, p.amount_paise, p.status, p.review_reason, p.receipt_number, p.source, p.method, p.reference,
           coalesce(p.paid_at, p.created_at) as at, s.status as seat_status,
           (select coalesce(sum(r.amount_paise), 0)::int from public.refunds r where r.payment_id = p.id and r.status = 'processed') as refunded_paise,
@@ -281,7 +307,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
           (select count(*)::int from public.attendance a where a.seat_id = p.seat_id and a.counted) as attended
           from public.refunds r join public.payments p on p.id = r.payment_id join public.profiles f on f.id = p.profile_id join public.batches b on b.id = p.batch_id
           where r.status in ('requested', 'approved') or r.created_at > now() - interval '60 days' order by r.created_at limit 300`),
-        seller: (await c.query("select name, address, email, phone from public.seller")).rows[0],
+        seller: (await c.query("select name, address, email, phone, signatory, signatory_title from public.seller")).rows[0],
         emails_failed: (await c.query("select count(*)::int as n from public.messages where status = 'failed'")).rows[0].n,
         pay_mode: payMode(env),
       };
@@ -297,16 +323,6 @@ async function handle(request: Request, env: Env): Promise<Response> {
         const done = await c.query("update public.courses set title = $2, summary = $3, published = $4 where id = $1", [b.id, title, summary, b.published === true]);
         if (!done.rowCount) throw new Refused(404, "not_found");
       } else await c.query("insert into public.courses (kind, title, summary) values ($1, $2, $3)", [b.kind, title, summary]);
-    });
-    return json({ ok: true });
-  }
-  if (route === "POST /api/admin/meeting") {
-    const who = await whoIs(request, env);
-    const b = await readBody(request, url);
-    await withDb(db, who, async (c) => {
-      await onlyStaff(c, who.id);
-      const done = await c.query("update public.sessions set meeting_ref = nullif(btrim($2), '') where id = $1", [b.session, String(b.meeting_ref ?? "").slice(0, 200)]);
-      if (!done.rowCount) throw new Refused(404, "not_found");
     });
     return json({ ok: true });
   }

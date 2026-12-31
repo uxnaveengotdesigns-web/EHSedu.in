@@ -29,6 +29,14 @@
     <h2>Refunds</h2>
     <ul id="refunds" class="classes"></ul>
   </section>
+  <section id="batch" hidden>
+    <p><button id="back">Back to all batches</button></p>
+    <h1 id="batch-name"></h1>
+    <p id="batch-said" role="status"></p>
+    <h2>Classes</h2><ul id="batch-classes" class="classes"></ul>
+    <h2>Learners and letters</h2><p class="quiet" id="batch-note"></p><div class="line" id="batch-actions"></div>
+    <div class="wide" tabindex="0" role="region" aria-label="Learners"><table id="learners"></table></div>
+  </section>
   <noscript>This page needs JavaScript.</noscript>
 </main>
 <dialog><form method="dialog"><h2></h2><div id="fields"></div><p role="alert"></p><button class="main" id="save"></button> <button type="button" id="close">Close</button></form></dialog>
