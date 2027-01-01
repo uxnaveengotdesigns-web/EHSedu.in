@@ -317,6 +317,13 @@ reset role; select t.login(null);
 update public.batches set status = 'closed' where name = 'C1';
 select t.ok((select count(*) = 0 from (select number - row_number() over (order by number) as gap from public.letters where number is not null) x where gap <> 0), 'letter numbers have no gaps');
 
+update public.messages set status = 'sent' where status in ('sending', 'queued');
+insert into public.messages (profile_id, template, dedupe_key, status, claimed_at) select (select id from public.profiles limit 1), 'waitlist_joined', 'busy' || n, 'sending', now() from generate_series(1, 21) n;
+select private.queue((select id from public.profiles limit 1), 'waitlist_joined', 'next') \g /dev/null
+select t.ok((select count(*) = 0 from public.next_messages(10)), 'a fourth sender waits while three are busy');
+update public.messages set status = 'sent' where dedupe_key like 'busy%';
+select t.ok((select count(*) > 0 from public.next_messages(10)), 'and sending goes on once they are done');
+
 \echo '--- privacy'
 select t.login('a@x.test'); set role member;
 select t.ok((select count(*) = 1 from public.payments) and (select count(*) = 1 from public.seats) and (select count(*) = 1 from public.profiles), 'a learner sees only their own records');

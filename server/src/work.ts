@@ -67,7 +67,7 @@ async function catchUp(env: Work) {
 /** Sends waiting emails. Returns how many it took. */
 async function sendEmails(env: Work, limit: number) {
   if (!env.MAIL_USER || !env.MAIL_PASSWORD) return 0;
-  const taken = await withDb(env.DB.connectionString, server, async (c) => (await c.query("select * from public.claim_messages($1)", [limit])).rows as Queued[]);
+  const taken = await withDb(env.DB.connectionString, server, async (c) => (await c.query("select * from public.next_messages($1)", [limit])).rows as Queued[]);
   if (!taken.length) return 0;
   const letters = taken.map((m) => {
     // An empty address is never sent to, so one bad message cannot hold up the rest.
@@ -78,14 +78,19 @@ async function sendEmails(env: Work, limit: number) {
   return results.some(Boolean) ? taken.length : 0; // nothing got through: stop, and try again later
 }
 
+/** Sends until nothing is waiting or time is up. Small rounds, so that being cut off leaves little unfinished. */
+export async function sendWaiting(env: Work, seconds: number) {
+  const end = Date.now() + seconds * 1000;
+  while (Date.now() < end && (await sendEmails(env, 10).catch((e) => { log("emails")(e); return 0; })) === 10);
+}
 export async function afterwards(env: Work) {
   await sendRefunds(env, 5).catch(log("refunds"));
-  await sendEmails(env, 15).catch(log("emails"));
+  await sendWaiting(env, 12); // Cloudflare stops work about 30 seconds after the reply
 }
 export async function hourly(env: Work) {
   await catchUp(env).catch(log("catching up"));
   await withDb(env.DB.connectionString, server, (c) => c.query("select public.scheduled_jobs()")).catch(log("hourly jobs"));
   await withDb(env.DB.connectionString, server, (c) => c.query("select public.class_jobs()")).catch(log("class jobs"));
   await sendRefunds(env, 8).catch(log("refunds"));
-  for (let round = 0; round < 6; round++) if ((await sendEmails(env, 25).catch((e) => { log("emails")(e); return 0; })) < 25) break;
+  await sendWaiting(env, 300);
 }

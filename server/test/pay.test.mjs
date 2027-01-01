@@ -307,6 +307,12 @@ test("a whole class: link, reminder, attendance, letters", async () => {
   assert.ok(!JSON.stringify((await get("/api/my", two))[1]).includes("secret"));
   assert.ok((await get("/api/my", three))[1].classes.find((c) => c.id === cls).attended === false);
 });
+test("a large group is told in one go, and only staff can push it", async () => {
+  const many = (await db.query("insert into profiles (email) select 'g' || n || '@p.test' from generate_series(1, 35) n returning id")).rows;
+  for (const { id } of many) await db.query("select private.queue($1, 'waitlist_joined', 'group')", [id]);
+  assert.equal((await post("/api/admin/emails", {}, await login("a@p.test"))).at(0), 403);
+  await until("everyone told", async () => (await post("/api/admin/emails", {}, helper))[1].waiting === 0 && mail.letters().filter((l) => /^g\d+@/.test(l.to)).length === 35);
+});
 test("every message the database can queue has words", async () => {
   await fetch(PAY_BASE + "/cdn-cgi/handler/scheduled");
   await until("queue empty", async () => (await db.query("select count(*)::int n from messages m join profiles p on p.id = m.profile_id where p.email like '%@p.test' and p.email <> 'r9@p.test' and m.status in ('queued','sending') and m.send_after <= now()")).rows[0].n === 0);

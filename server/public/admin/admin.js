@@ -69,6 +69,16 @@ async function load(message = "") {
   $("#said").textContent = message;
   draw();
   if (page) await drawPage(message);
+  if (data.emails_waiting) tellEveryone(data.emails_waiting);
+}
+let telling = false;
+/** A large group takes a little while. Keeps going while this page is open; the hourly run finishes the rest. */
+async function tellEveryone(waiting) {
+  if (telling) return;
+  telling = true;
+  try {
+    while (waiting) { $("#sending").textContent = `Sending ${waiting} ${waiting === 1 ? "email" : "emails"}…`; const left = (await call("/api/admin/emails", {})).waiting; if (left >= waiting) break; waiting = left; }
+  } catch { /* the hourly run picks it up */ } finally { telling = false; $("#sending").textContent = ""; }
 }
 
 function field(f) {

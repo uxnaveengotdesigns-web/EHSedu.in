@@ -19,4 +19,8 @@ ready "$MAIL_BASE" "/tmp/$DB.mail.log"
 export PAY_BASE="http://localhost:$((PORT + 3))" PAY_PORT=$((PORT + 4)) PAY_MAIL_PORT=$((PORT + 5))
 node_modules/.bin/wrangler dev --port "$((PORT + 3))" --inspector-port 0 --test-scheduled --var MAIL_USER:sender@x.test --var MAIL_PASSWORD:abcd --var "MAIL_HOST:localhost:$PAY_MAIL_PORT" --var SHOW_CODES:yes --var SITE:https://site.test --var LOGIN_SECRET:test-secret --var RAZORPAY_KEY_ID:rzp_test_abc --var RAZORPAY_KEY_SECRET:key-secret --var RAZORPAY_WEBHOOK_SECRET:hook-secret --var "RAZORPAY_API:http://localhost:$PAY_PORT" >"/tmp/$DB.pay.log" 2>&1 & PID3=$!
 ready "$PAY_BASE" "/tmp/$DB.pay.log"
-node --test test/*.test.mjs
+if [ "${REHEARSAL:-}" = yes ]; then
+  node test/rehearsal.mjs || { grep -vE "^\[wrangler:info\]" "/tmp/$DB.pay.log" | tail -40; exit 1; }
+else
+  node --test test/*.test.mjs
+fi

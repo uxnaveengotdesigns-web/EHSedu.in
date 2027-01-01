@@ -32,3 +32,7 @@ jobs:
         working-directory: server
       - run: bash test/run.sh
         working-directory: server
+      - run: bash test/run.sh
+        working-directory: server
+        env:
+          REHEARSAL: "yes"

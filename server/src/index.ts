@@ -3,7 +3,7 @@ import { actions } from "./actions";
 import { withDb, type Who } from "./db";
 import { sendLoginCode } from "./mail";
 import { newOrder, payMode, signedWith } from "./pay";
-import { afterwards, hourly, settle, type Work } from "./work";
+import { afterwards, hourly, sendWaiting, settle, type Work } from "./work";
 
 interface Env extends Work {
   LOGIN_SECRET: string;
@@ -269,6 +269,14 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const head = ["Date (India)", "Type", "Receipt or refund no.", "Name", "Email", "Batch", "Paid through", "Method", "Reference", "Rupees", "Status"];
     return new Response("\ufeff" + [head, ...rows].map(csvLine).join("\r\n"), { headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="ehs-payments.csv"', "cache-control": "no-store", "x-content-type-options": "nosniff" } });
   }
+  if (route === "POST /api/admin/emails") {
+    // The admin page calls this until a large group has been told.
+    const who = await whoIs(request, env);
+    await readBody(request, url);
+    await withDb(db, who, (c) => onlyStaff(c, who.id));
+    await sendWaiting(env, 10);
+    return json({ waiting: (await withDb(db, { role: "server" }, (c) => c.query("select count(*)::int as n from public.messages where status = 'queued' and send_after <= now()"))).rows[0].n });
+  }
   if (route === "POST /api/admin/seller") {
     const who = await whoIs(request, env);
     const b = await readBody(request, url);
@@ -309,6 +317,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
           where r.status in ('requested', 'approved') or r.created_at > now() - interval '60 days' order by r.created_at limit 300`),
         seller: (await c.query("select name, address, email, phone, signatory, signatory_title from public.seller")).rows[0],
         emails_failed: (await c.query("select count(*)::int as n from public.messages where status = 'failed'")).rows[0].n,
+        emails_waiting: env.MAIL_USER ? (await c.query("select count(*)::int as n from public.messages where status = 'queued' and send_after <= now()")).rows[0].n : 0,
         pay_mode: payMode(env),
       };
     }));
@@ -344,7 +353,7 @@ export default {
     try {
       const reply = await handle(request, env);
       // Whatever just changed may have queued an email or a refund. Send it now, without making the person wait.
-      if (request.method === "POST" && reply.ok && !/^\/api\/log(in|out)/.test(new URL(request.url).pathname)) ctx.waitUntil(afterwards(env));
+      if (request.method === "POST" && reply.ok && !/^\/api\/(log(in|out)|admin\/emails)/.test(new URL(request.url).pathname)) ctx.waitUntil(afterwards(env));
       return reply;
     } catch (error) {
       if (error instanceof Refused) return json({ error: error.message }, error.status);

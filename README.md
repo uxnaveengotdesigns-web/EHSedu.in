@@ -64,6 +64,10 @@ Cloudflare builds every push to `main`: root directory `server`, deploy command 
 That command also hands these to the site if they are saved as build secrets: `LOGIN_SECRET`, `MAIL_USER`, `MAIL_PASSWORD`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`.
 `/api/health` lists the names of any that are missing.
 
+## Rehearsal
+
+`REHEARSAL=yes bash test/run.sh` (in `server`) plays one whole batch on a throwaway database: 60 people buying at once, a waiting list, refunds, three classes, letters and a cancelled batch. GitHub runs it on every push.
+
 ## Razorpay
 
 Webhook address: `/api/razorpay`. Events: `payment.authorized`, `payment.captured`, `payment.failed`, `refund.processed`, `refund.failed`.
@@ -83,4 +87,4 @@ The person logs in once with their email. Then run this in Neon's SQL editor:
 - [x] D. Admin: online, first batch saved
 - [ ] E. Checkout, receipts and refunds: built and tested, waiting for Razorpay test keys
 - [x] F. Attendance, letters and Zoom details
-- [ ] G. Full rehearsal
+- [x] G. Full rehearsal
