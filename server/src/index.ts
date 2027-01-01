@@ -110,6 +110,21 @@ async function handle(request: Request, env: Env): Promise<Response> {
   if (route === "GET /api/batches") {
     return json(await withDb(db, { role: "visitor" }, async (c) => (await c.query("select * from public.open_batches()")).rows));
   }
+  if (route === "GET /api/home") {
+    // What the home page shows. Class times only: links and learners are never included.
+    return json(await withDb(db, { role: "server" }, async (c) => {
+      const open = (await c.query("select o.*, b.seat_limit from public.open_batches() o join public.batches b on b.id = o.batch_id order by o.first_session")).rows;
+      const next = (kind: string) => open.find((b) => b.kind === kind && b.seats_left > 0) ?? open.find((b) => b.kind === kind) ?? null;
+      const batch = next("course");
+      return {
+        batch,
+        webinar: next("webinar"),
+        classes: batch ? (await c.query("select starts_at from public.sessions where batch_id = $1 and status = 'scheduled' order by starts_at", [batch.batch_id])).rows.map((s) => s.starts_at) : [],
+        course: (await c.query("select id, title, price_paise from public.courses where kind = 'course' and published order by created_at limit 1")).rows[0] ?? null,
+        booking: payMode(env) !== "off",
+      };
+    }));
+  }
   if (route === "POST /api/waitlist") {
     const b = await readBody(request, url);
     const place = await withDb(db, { role: "server" }, async (c) =>

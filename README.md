@@ -10,6 +10,7 @@ Neon holds the database. Cloudflare Workers runs the server.
 - **Server:** email-code login, three roles, open batches, waiting list and staff actions.
 
 - **Admin screens:** plain pages for courses, prices, batches, classes and the latest payments.
+- **Home page:** `/` shows the next batch, seats left and prices from the live system.
 - **Checkout:** `/join/` lists open batches and takes payment through Razorpay.
 - **Learners:** `/my/` shows their seats, classes, receipts and refund requests.
 - **Money:** receipts, direct payments (UPI, bank, cash), refund approval, refunds sent through Razorpay or by hand, and a file for the accountant.
@@ -23,7 +24,7 @@ Online at https://ehsedu-in.ehsexpertzone.workers.dev. Payments stay off until t
 | `db/migrations` | Tables, then the rulebook as functions, then who can access what |
 | `db/tests` | Walks through every rule on a throwaway database |
 | `server/src` | The server. `actions.ts` lists everything a browser may ask for |
-| `server/public` | The screens. Plain on purpose until step 9 |
+| `server/public` | The screens. `home.css` styles the home page, `plain.css` the rest |
 | `server/test` | Talks to the running server like a browser would |
 
 ## Rules to keep

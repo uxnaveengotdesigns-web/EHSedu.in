@@ -23,7 +23,8 @@ let batch;
 function choose(b) {
   batch = b;
   const full = b.seats_left === 0;
-  $("#chosen").textContent = `${b.title}, ${b.name}`;
+  $("#chosen").textContent = b.name ? `${b.title}, ${b.name}` : `${b.title}, next batch`;
+  $("#age").hidden = full; $("#details").elements.age.required = !full; // only a buyer confirms their age
   $("#go").textContent = full ? "Join waiting list" : `Pay ${rupees(b.price_paise)}`;
   $("#problem").textContent = ""; say("");
   $("#batches").hidden = true; $("#details").hidden = false;
@@ -36,7 +37,12 @@ async function list(message = "") {
     el("h3", { textContent: `${b.title}, ${b.name}` }),
     el("p", { textContent: `Starts ${when(b.first_session)} (India time). ${rupees(b.price_paise)}. ${b.seats_left ? `${b.seats_left} seats left.` : "Full."}` }),
     el("button", { type: "button", className: "main", textContent: b.seats_left ? "Book a seat" : "Join waiting list", onclick: () => choose(b) }))));
-  say(message || (batches.length ? "" : "No batch is open right now."));
+  // With nothing open, a visitor can still ask to be told about the next dates.
+  const course = batches.some((b) => b.kind === "course") ? null : (await call("/api/home")).course;
+  if (course) $("#batches").append(el("div", { className: "card" }, el("h3", { textContent: course.title }), el("p", { textContent: "New dates are coming. Leave your details and we will email you first. It costs nothing." }),
+    el("button", { type: "button", className: "main", textContent: "Tell me when it opens", onclick: () => choose({ course_id: course.id, title: course.title, seats_left: 0 }) })));
+  say(message || (batches.length || course ? "" : "No batch is open right now. Please check back soon."));
+  return { batches, course };
 }
 
 function openRazorpay(o) {
@@ -71,5 +77,9 @@ $("#details").onsubmit = async (e) => {
     } else openRazorpay(await call("/api/checkout", { batch: batch.batch_id, ...person, age_confirmed: f.age.checked }));
   } catch (err) { $("#problem").textContent = err.message; } finally { go.disabled = false; }
 };
-list().catch((e) => say(e.message));
+list().then(({ batches, course }) => {
+  // The home page links straight to one batch, or to the list for the next one.
+  const asked = new URLSearchParams(location.search), b = batches.find((x) => x.batch_id === asked.get("batch"));
+  if (b) choose(b); else if (course && course.id === asked.get("course")) choose({ course_id: course.id, title: course.title, seats_left: 0 });
+}).catch((e) => say(e.message));
 fetch("/api/health").then((r) => r.json()).then((h) => { $("#test-mode").hidden = h.payments !== "test"; }).catch(() => {});

@@ -49,6 +49,19 @@ test("visitors see the batch with 50 seats and no private details", async () => 
   assert.equal(b.price_paise, 49900);
   assert.ok(!("meeting_ref" in b));
 });
+test("the home page gets an open batch with its class times, and nothing private", async () => {
+  // Other tests share this database, so this checks whichever batch is shown, and that an unpublished one never is.
+  const secret = (await db.query("insert into courses (kind, title) values ('course','Not ready') returning id")).rows[0].id;
+  const early = (await db.query("insert into batches (course_id, name, status, enrol_closes_at) values ($1,'Early','open', now() + interval '1 hour') returning id", [secret])).rows[0].id;
+  await db.query("insert into sessions (batch_id, number, starts_at, ends_at, meeting_ref) values ($1, 1, now() + interval '2 hours', now() + interval '5 hours', 'https://zoom.us/j/1')", [early]);
+  const reply = await (await fetch(BASE + "/api/home")).text(), home = JSON.parse(reply);
+  assert.notEqual(home.batch.batch_id, early);
+  assert.equal(home.batch.seat_limit, 50);
+  assert.equal(home.classes.length, (await db.query("select 1 from sessions where batch_id = $1 and status = 'scheduled'", [home.batch.batch_id])).rowCount);
+  assert.ok(home.course.id && home.course.id !== secret);
+  assert.equal(home.booking, false);
+  assert.ok(!/zoom|@/.test(reply));
+});
 test("the waiting list is closed while seats are free", async () => {
   const r = await post("/api/waitlist", { course, email: "w@s.test", name: "W", phone: "9876543210" });
   assert.deepEqual([r.status, await r.json()], [400, { error: "seats_available" }]);
